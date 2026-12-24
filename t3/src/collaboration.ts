@@ -12,9 +12,8 @@ import { environmentThreadShells } from "../state/threads";
 import type { NativeAlert } from "./boardState";
 import type { BotPlace } from "./entry";
 
-// This switch is local to the 1.3.0 milestone. The direct room uses the same
-// one-recipient envelope as the multi-participant coordinator.
-export const directOnly = true;
+// The 1.3.1 workspace also enables ordered discussion and blind review.
+export const directOnly = false;
 
 type Shell = Pick<OrchestrationV2ThreadShell,
   "id"|"projectId"|"archivedAt"|"lineage"|"pendingRuntimeRequest"|"updatedAt"|"status"|

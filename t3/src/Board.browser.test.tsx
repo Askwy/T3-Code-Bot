@@ -60,6 +60,7 @@ it("C02/C04/C06 · 登记丢回执后不自动重试，手动核对沿用原编�
   const calls:TaskDraft[]=[];
   const first="1".repeat(64);
   let storeId=first;
+  let ledgerId="3".repeat(64);
   let rejected=false;
   let available=true;
   const tasks:BoardTask[]=[{id:"q",title:"调整排版",state:"completed",updated:12,
@@ -70,12 +71,14 @@ it("C02/C04/C06 · 登记丢回执后不自动重试，手动核对沿用原编�
     if(!String(url).startsWith("http://127.0.0.1:42124/"))return original(url,init);
     if(!available)throw Error("offline");
     const request=await unseal(secret,"request",init!.body as Uint8Array) as {
-      requestId:string;binding:string;message:{op:string;draft:TaskDraft;storeId:string};
+      requestId:string;binding:string;message:{op:string;draft:TaskDraft;storeId:string;ledgerId:string|null;retry?:boolean};
     };
     expect(request.binding).toBe(binding);
     const save=request.message.op==="board.register";
     if(save){
       expect(request.message.storeId).toBe(storeId);
+      expect(request.message.ledgerId).toBe(ledgerId);
+      expect(!!request.message.retry).toBe(calls.length>0);
       if(rejected)return new Response(await seal(secret,"reply:"+request.requestId,{error:"登记被拒绝",code:"REJECTED"}));
       calls.push(request.message.draft);
       if(calls.length===1){
@@ -83,7 +86,7 @@ it("C02/C04/C06 · 登记丢回执后不自动重试，手动核对沿用原编�
         throw Error("receipt lost");
       }
     }
-    return new Response(await seal(secret,"reply:"+request.requestId,save?{id:"saved-1",storeId}:{storeId,tasks,updated:14}));
+    return new Response(await seal(secret,"reply:"+request.requestId,save?{id:"saved-1",storeId,ledgerId}:{storeId,ledgerId,tasks,updated:14}));
   };
   try{
     await syncBoard(place,"42124."+secret);
@@ -103,6 +106,10 @@ it("C02/C04/C06 · 登记丢回执后不自动重试，手动核对沿用原编�
     await syncBoard(place,"42124."+secret);
     await expect(registerDraft(place,pending,pending.revision,true)).rejects.toThrow(/另一份任务库/u);
     storeId=first;
+    ledgerId="4".repeat(64);
+    await syncBoard(place,"42124."+secret);
+    await expect(registerDraft(place,pending,pending.revision,true)).rejects.toThrow(/另一份任务库/u);
+    ledgerId="3".repeat(64);
     await syncBoard(place,"42124."+secret);
     rejected=true;
     await expect(registerDraft(place,pending,pending.revision,true)).rejects.toThrow(/核对/u);
@@ -112,7 +119,7 @@ it("C02/C04/C06 · 登记丢回执后不自动重试，手动核对沿用原编�
     expect(calls).toEqual([draft]);
     await registerDraft(place,pending,pending.revision,true);
     expect(calls).toEqual([draft,draft]);
-    expect(loadBoard(key).receipts).toEqual([{id:draft.id,task:"saved-1",storeId}]);
+    expect(loadBoard(key).receipts).toEqual([{id:draft.id,task:"saved-1",storeId,ledgerId}]);
     await expect(registerDraft(place,draft,null)).rejects.toThrow(/登记/u);
     expect(calls.length).toBe(2);
     expect(localStorage.getItem(key)).not.toContain(secret);

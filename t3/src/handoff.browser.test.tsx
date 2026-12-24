@@ -109,6 +109,51 @@ it("C02/C06 · 任务与会议分别进入预览，不带整条回复或旧聊�
   expect(props.onOpenRole).not.toHaveBeenCalled();
 });
 
+it("同屏接收人已打开原交接，清空后重复交接须确认，确认后不重挂载也能看到正文",async()=>{
+  const props=setup();
+  const key=roomKey(props.place,"ze");
+  const person=props.roles.find(role=>role.id==="ze")!;
+  const renderPair=(dialog?:string)=><>
+    <RoleChat {...props} person={person} revision={loadVault(props.place).revision} focus={true}
+      onFocus={()=>{}} onChoose={()=>{}} quote={()=>""} onMemory={()=>{}} onNative={()=>{}} notes={[]}/>
+    {dialog&&<HandoffDialog key={dialog} {...props} initial="transfer"/>}
+  </>;
+  dispatch.mockClear();
+  try {
+    await using ui=await render(renderPair("first"),{router:false,locale:false});
+    const submit=async()=>{
+      await userEvent.click(ui.getByRole("button",{name:"阿泽",exact:true}));
+      await userEvent.click(ui.getByRole("button",{name:"放入草稿",exact:true}));
+    };
+    const field=ui.getByTestId("t3b-draft-ze");
+    await submit();
+    await vi.waitFor(()=>expect(props.onOpenRole).toHaveBeenCalledOnce());
+    await ui.rerender(renderPair());
+    await expect.element(field).toHaveValue("摘录 · 选中这一句。");
+    const original=field.element();
+    await userEvent.click(ui.getByRole("button",{name:"清空本对话草稿"}));
+    await ui.rerender(renderPair("again"));
+    await submit();
+    const restore=ui.getByRole("button",{name:"确认恢复空草稿"});
+    await expect.element(restore).toBeVisible();
+    expect(readDraft(key+":"+getSession(key+":current")+":draft").text).toBe("");
+    await userEvent.click(ui.getByRole("button",{name:"取消",exact:true}));
+    await ui.rerender(renderPair());
+    await expect.element(field).toHaveValue("");
+    await ui.rerender(renderPair("approve"));
+    await submit();
+    await userEvent.click(restore);
+    await vi.waitFor(()=>expect(props.onOpenRole).toHaveBeenCalledTimes(2));
+    await ui.rerender(renderPair());
+    await expect.element(field).toHaveValue("摘录 · 选中这一句。");
+    expect(field.element()===original).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+  }finally{
+    localStorage.removeItem(key);
+    for(const name of Object.keys(sessionStorage))if(name.startsWith(key))sessionStorage.removeItem(name);
+  }
+});
+
 it("C02/C03 · 接收人确认后只发送审阅的正文，丢回执重开仍锁定原操作",async()=>{
   const props=setup();
   const key=roomKey(props.place,"ze");

@@ -60,6 +60,10 @@
 .t3bm-details summary{color:var(--b-ink);font-weight:560;font-size:12px}
 .t3bm-details summary svg{display:inline;vertical-align:middle;margin-right:3px}
 .t3bm-details textarea{margin-top:10px}
+.t3bm-task-title{display:grid;gap:5px;font-size:12px;margin-top:10px}
+.t3bm-task-title input{border:1px solid var(--b-line);background:var(--b-paper);color:var(--b-ink);border-radius:9px;min-width:0;width:100%;padding:8px 10px}
+.t3bm-lookup{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:5px 0}
+.t3bm-lookup code{display:inline-block;padding:1px 6px;border-radius:5px;background:var(--b-card);font-family:monospace;user-select:all}
 .t3bm-links{gap:5px 14px;justify-content:flex-end;margin-top:8px}
 .t3bm-links button{color:var(--b-accent);font-size:12px;font-weight:550;padding-block:4px}
 .t3bm-links button:enabled:hover{text-decoration:underline}

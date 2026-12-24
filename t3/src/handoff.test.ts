@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import { composeDelivery, fieldsFor, inspectDestination, material, sourceId, stageDeliveries, type Delivery } from "./handoff";
+import { composeDelivery, ConfirmEmptyDraft, fieldsFor, inspectDestination, material, sourceId, stageDeliveries, type Delivery } from "./handoff";
 import { confirmSend, editRoom, getSession, readBook, reserveSend, roomKey, writeBook } from "./rooms";
 import { deliveredCopy, readDraft, writeDraft } from "./recovery";
 
@@ -29,9 +29,20 @@ beforeEach(()=>{
   vi.stubGlobal("sessionStorage",store(session));
   vi.stubGlobal("window",new EventTarget());
   // Node versions before Web Locks run the action synchronously per request.
-  vi.stubGlobal("navigator",{locks:{request:(_key:string,fn:()=>unknown)=>fn()}});
+  vi.stubGlobal("navigator",{locks:{request:(_key:string,fn:object|(()=>unknown),run?:(lock:object)=>unknown)=>
+    typeof fn==="function"?fn():run!({})}});
 });
 afterEach(()=>vi.unstubAllGlobals());
+
+async function askRestore(preview:Delivery) {
+  try {
+    await stageDeliveries(scope,source,[preview],checked);
+  } catch(error) {
+    if(error instanceof ConfirmEmptyDraft)return error.drafts;
+    throw error;
+  }
+  throw Error("不应跳过空草稿确认");
+}
 
 test("C01 · 只预览、取消不写入；明确追加使用副本，原稿与持久化设置不变",async()=>{
   const oldKey=key+":first:draft";
@@ -105,7 +116,9 @@ test("C02/C03 · 两个窗口共享同一交接，先发送的一方锁住另一
   const stage=()=>stageDeliveries(scope,source,[target()],checked);
   const [a]=await stage();
   vi.stubGlobal("sessionStorage",store(otherWindow));
-  const [b]=await stage();
+  const preview=target();
+  const request=await askRestore(preview);
+  const [b]=await stageDeliveries(scope,source,[preview],checked,request);
   expect(b!.roomId).toBe(a!.roomId);
   const k=key+":"+a!.roomId+":draft";
   const original=readDraft(k);
@@ -132,6 +145,38 @@ test("C02/C03 · 两个窗口共享同一交接，先发送的一方锁住另一
   expect(readDraft(k)).toEqual(kept);
   expect(deliveredCopy(actual,readDraft(k))).toBe(false);
   expect(deliveredCopy({...actual,handoff:{...actual.handoff!,messageId:"unrelated"}},kept)).toBe(true);
+});
+
+test("C01/C02 · 持久空稿须先确认，重开重放不能覆盖后续编辑或已发送内容",async()=>{
+  const [placed]=await stageDeliveries(scope,source,[target()],checked);
+  const k=key+":"+placed!.roomId+":draft";
+  const blank=writeDraft(k,readDraft(k),"","p",true);
+  const preview=target();
+  const restore=await askRestore(preview);
+  expect(readDraft(k)).toEqual(blank);
+  const edited=writeDraft(k,blank,"刚刚输入的内容","p");
+  await expect(stageDeliveries(scope,source,[preview],checked,restore)).rejects.toThrow();
+  expect(readDraft(k)).toEqual(edited);
+  writeDraft(k,edited,"","p");
+  const approved=await askRestore(preview);
+  await stageDeliveries(scope,source,[preview],checked,approved);
+  expect(readDraft(k).saved).not.toBeNull();
+  expect(readDraft(k).text).toBe("摘录 · 两行同步预览");
+  writeDraft(k,readDraft(k),"","p");
+  const previous=await askRestore(preview);
+  const book=readBook(key);
+  const reserved=reserveSend(key,book.rooms[0]!,"thread","sent","p");
+  writeBook(key,book,editRoom(book,reserved));
+  await expect(stageDeliveries(scope,source,[preview],checked,previous)).rejects.toThrow(/更新/u);
+  expect(readDraft(k).text).toBe("");
+  expect((await stageDeliveries(scope,source,[preview],checked))[0]?.reused).toBe(true);
+  expect(readDraft(k).text).toBe("");
+});
+
+test("C03 · 已存在的交接不能借新的实例预览复用或覆盖原稿",async()=>{
+  await stageDeliveries(scope,source,[target()],checked);
+  await expect(stageDeliveries(scope,source,[target("ze","q")],checked)).rejects.toThrow(/实例/u);
+  expect(draft("ze").instanceId).toBe("p");
 });
 
 test("C03 · 两个收件人独立编辑，摘要不带其他内容、私有字段、模型、线程或记忆",async()=>{

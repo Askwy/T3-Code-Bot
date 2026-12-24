@@ -14,7 +14,7 @@ import { loadDefaults, ModelDefaults, resolveDefault, startsWithMemory, useModel
 import { checkDraft, composeSummary, deliveredCopy, readDraft, summaryFields, writeDraft } from "./recovery";
 import { loadVault, recall, type MemoryNote, type Persona } from "./storage";
 import { HandoffDialog, type HandoffProps } from "./HandoffDialog";
-import { handoffEvent, handoffLabels, selectedExcerpt } from "./handoff";
+import { handoffEvent, handoffLabels, selectedExcerpt, type HandoffEvent } from "./handoff";
 
 type Props = HandoffProps & {
   place: BotPlace;
@@ -83,7 +83,7 @@ function RoleWindow(p: Props) {
     const handler = (event: StorageEvent) => { if (!event.key || event.key === key) reload(); };
     // A transfer staged from the other pane shares the same document, so
     // localStorage's cross-window event will not notify this component.
-    const handoff = (event:Event)=>{ if ((event as CustomEvent).detail===key) reload(); };
+    const handoff = (event:Event)=>{ if ((event as CustomEvent<HandoffEvent>).detail?.key===key) reload(); };
     window.addEventListener("storage",handler);
     window.addEventListener(handoffEvent,handoff);
     return () => {
@@ -154,6 +154,21 @@ function RoomChat(p:RoomProps) {
   const [draftState,setDraft]=useState(()=>readDraft(draftKey));
   const draft=draftState.text;
   const [draftError,showDraftError]=useState("");
+  // In split view the selected room may already be mounted. A book reload
+  // alone won't reinitialize that textarea. Preserve any unsaved local edit.
+  useEffect(()=>{
+    if(!room.handoff || room.thread || draftError)return;
+    const restore=(event:Event)=>{
+      const change=(event as CustomEvent<HandoffEvent>).detail;
+      if(!change?.restored || change.key!==base || change.roomId!==room.id || change.id!==room.handoff?.id)return;
+      try {
+        const next=readDraft(draftKey);
+        if(next.text)setDraft(current=>current.text?current:next);
+      } catch(e){showDraftError(reason(e))}
+    };
+    window.addEventListener(handoffEvent,restore);
+    return ()=>window.removeEventListener(handoffEvent,restore);
+  },[base,draftKey,draftError,room.id,room.thread,room.handoff]);
   const [excerpt,setExcerpt]=useState("");
   const [transfer,openTransfer]=useState<{message:string;reply:string;excerpt:string;initial:"menu"|"transfer"}|null>(null);
   const [modelSearch,search]=useState("");

@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { createFloor, meetingReceipt, meetingText, participantsPending, planMeeting, queuedPhase,
+import { createFloor, meetingOutline, meetingReceipt, meetingTask, meetingText, participantsPending, planMeeting, queuedPhase,
   type MeetingDispatch, type MeetingPlan, type MeetingSnapshot, type Speaker } from "./meetingState";
 
 const member=(id:string):Speaker=>({id,name:"名字"+id,job:"检查需求",model:{instanceId:"provider-"+id,model:"basic"}});
@@ -117,9 +117,22 @@ test("C05 用户叫停立即清除队列。已发的两个回执分别确认，�
   const final=run.snapshot();
   expect(final.turns.map(t=>t.state)).toEqual(["stopped","unknown","cancelled","cancelled"]);
   expect(meetingReceipt(final)).toMatchObject({used:2,check:1,confirmed:0});
+  expect(meetingReceipt(final).pendingIds).toEqual([calls[1]!.operationId.slice(0,8)]);
+  expect(JSON.stringify(meetingReceipt(final))).not.toContain(calls[1]!.operationId);
   expect(JSON.stringify(meetingReceipt(final))).not.toMatch(/名字|字幕|只共享|不可见/);
   await run.send(plan.turns[2]!.id);
   expect(calls.length).toBe(2);
+});
+
+test("议题生成标题不拆开表情符号。会议草案保留长文，转任务前须符合看板限制",()=>{
+  const topic="字".repeat(119)+"🚀\n其余信息";
+  const long="界".repeat(2001);
+  expect(meetingTask(topic,null,"")).toEqual({title:"字".repeat(119),detail:topic,problem:""});
+  expect(meetingTask(topic,"标题",long).detail).toBe(long);
+  expect(meetingTask(topic,"标题",long).problem).toContain("2000");
+  expect(meetingTask(topic,"字".repeat(121),"说明").problem).toContain("120");
+  expect(meetingTask(topic,"新标题","答".repeat(2000)).problem).toBe("");
+  expect(meetingOutline).toBe("【共识】\n\n【分歧】\n\n【缺失证据】\n\n【未回应成员】\n\n【待选项】");
 });
 
 test("C05 首条丢回执不继续占用新额度，预留失败不调用模型",async()=>{
