@@ -10,6 +10,22 @@ export type Binding = {
   firstMessageId: string;
   latestMessageId: string;
 };
+// Provenance is kept in the recipient's local index. The selected text lives
+// in the draft, never in this record, and follows the normal draft lifetime.
+export type HandoffKind = "transfer" | "review" | "report";
+export type HandoffReceipt = {
+  id: string;
+  key: string;
+  roomId: string;
+  from: string;
+  fromThread: string;
+  fromMessage: string;
+  to: string;
+  kind: HandoffKind;
+  revision: number;
+  strict: boolean;
+  messageId?: string;
+};
 export type Room = {
   id: string;
   thread: string | null;
@@ -18,6 +34,7 @@ export type Room = {
   memory: boolean;
   updated: number;
   binding?: Binding;
+  handoff?: HandoffReceipt;
   pendingSend?: { operationId: string; messageId: string };
 };
 export type Book = { rev: string; rooms: Room[] };
@@ -38,6 +55,9 @@ export function roomKey(scope: VaultScope, role: string) {
   return "bot:chats:1:" + JSON.stringify([namespace(scope), role]);
 }
 export function reserveSend(key: string, room: Room, thread: string, messageId: string, instanceId: string): Room {
+  if (room.handoff && (!validHandoff(key, room) || room.handoff.strict)) {
+    throw new Error("此交接不能在当前会话发送。严格只读需要支持此权限的宿主。");
+  }
   if (room.pendingSend || !valid(messageId) || !valid(instanceId) || !valid(thread) ||
       (room.thread !== null && (room.thread !== thread || room.binding?.instanceId !== instanceId ||
         room.binding.key !== key || room.binding.threadId !== thread || room.binding.roomId !== room.id ||
@@ -46,6 +66,7 @@ export function reserveSend(key: string, room: Room, thread: string, messageId: 
   }
   return {
     ...room, thread, model: null, updated: Date.now(), label: room.label === "新对话" ? "对话 1" : room.label,
+    ...(room.handoff && !room.handoff.messageId ? {handoff:{...room.handoff,messageId}} : {}),
     binding: { key, roomId: room.id, threadId: thread, instanceId,
       firstMessageId: room.binding?.firstMessageId ?? messageId, latestMessageId: messageId },
     pendingSend: { operationId: generation(), messageId },
@@ -60,7 +81,23 @@ export function confirmSend(room: Room, operationId: string, messageId: string):
   delete next.pendingSend;
   return next;
 }
+function validHandoff(key: string, room: Room) {
+  const receipt = room.handoff;
+  if (receipt === undefined) return true;
+  return !!receipt && receipt.key === key && receipt.roomId === room.id &&
+    valid(receipt.from) && valid(receipt.to) && receipt.from !== receipt.to &&
+    key.endsWith("," + JSON.stringify(receipt.to) + "]") &&
+    valid(receipt.fromThread) && valid(receipt.fromMessage) &&
+    valid(receipt.id) && /^[a-f0-9]{32}$/.test(receipt.id) &&
+    ["transfer","review","report"].includes(receipt.kind) &&
+    (receipt.kind !== "report" || receipt.to === "bot") &&
+    Number.isSafeInteger(receipt.revision) && receipt.revision > 0 &&
+    typeof receipt.strict === "boolean" &&
+    (room.thread === null ? receipt.messageId === undefined && !room.memory :
+      !receipt.strict && valid(receipt.messageId) && receipt.messageId === room.binding?.firstMessageId);
+}
 function validReceipt(key: string, room: Room) {
+  if (!validHandoff(key,room)) return false;
   const binding = room.binding;
   if (!binding) return binding === undefined && room.pendingSend === undefined;
   return binding.key === key && binding.roomId === room.id && binding.threadId === room.thread &&
@@ -94,12 +131,15 @@ export function writeBook(key: string, prior: Book, rooms: Room[]): Book {
   if (rooms.some(room => !validReceipt(key, room))) throw new Error(changed);
   // Never cache conversation contents or option values. Restore an exact
   // instance/model pair against the current, permitted T3 catalog each time.
-  const clean = rooms.map(({id,thread,label,memory,updated,model,binding,pendingSend}) => ({
+  const clean = rooms.map(({id,thread,label,memory,updated,model,binding,pendingSend,handoff}) => ({
     id, thread, label, memory, updated,
     model: model ? { instanceId: model.instanceId, model: model.model } : null,
     ...(binding ? {binding:{key, roomId:id, threadId:binding.threadId, instanceId:binding.instanceId,
       firstMessageId:binding.firstMessageId, latestMessageId:binding.latestMessageId}} : {}),
     ...(pendingSend ? {pendingSend:{operationId:pendingSend.operationId, messageId:pendingSend.messageId}} : {}),
+    ...(handoff ? {handoff:{key,roomId:id,id:handoff.id,from:handoff.from,fromThread:handoff.fromThread,
+      fromMessage:handoff.fromMessage,to:handoff.to,kind:handoff.kind,revision:handoff.revision,
+      strict:handoff.strict,...(handoff.messageId ? {messageId:handoff.messageId} : {})}} : {}),
   }));
   const book = { rev: generation(), rooms: clean };
   try { localStorage.setItem(key, JSON.stringify(book)); }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, BookmarkPlus, Brain, Check, ChevronDown, Clipboard, Columns2, CornerUpRight,
+import { ArrowUp, BookmarkPlus, Brain, Check, ChevronDown, Clipboard, Columns2, CornerUpRight, Ellipsis, Forward,
   ExternalLink, History, LoaderCircle, MessageSquarePlus, Minus, PencilLine, Quote, Search,
   ShieldCheck, Square, X } from "lucide-react";
 import { EnvironmentId } from "@t3tools/contracts";
@@ -11,10 +11,12 @@ import { confirmSend, editRoom, getSession, makeTurn, newRoom, readBook, reserve
   userPart, writeBook, type Book, type Room } from "./rooms";
 import { verifyArchive } from "./archive";
 import { loadDefaults, ModelDefaults, resolveDefault, startsWithMemory, useModelDefaults } from "./modelDefaults";
-import { checkDraft, composeSummary, readDraft, summaryFields, writeDraft } from "./recovery";
+import { checkDraft, composeSummary, deliveredCopy, readDraft, summaryFields, writeDraft } from "./recovery";
 import { loadVault, recall, type MemoryNote, type Persona } from "./storage";
+import { HandoffDialog, type HandoffProps } from "./HandoffDialog";
+import { handoffEvent, handoffLabels, selectedExcerpt } from "./handoff";
 
-type Props = {
+type Props = HandoffProps & {
   place: BotPlace;
   person: Persona;
   notes: MemoryNote[];
@@ -79,8 +81,15 @@ function RoleWindow(p: Props) {
   }, [key,p.place,p.person.id,p.host]);
   useEffect(() => {
     const handler = (event: StorageEvent) => { if (!event.key || event.key === key) reload(); };
+    // A transfer staged from the other pane shares the same document, so
+    // localStorage's cross-window event will not notify this component.
+    const handoff = (event:Event)=>{ if ((event as CustomEvent).detail===key) reload(); };
     window.addEventListener("storage",handler);
-    return () => window.removeEventListener("storage",handler);
+    window.addEventListener(handoffEvent,handoff);
+    return () => {
+      window.removeEventListener("storage",handler);
+      window.removeEventListener(handoffEvent,handoff);
+    };
   }, [key,reload]);
   function save(changed: Room) {
     open(writeBook(key,book,editRoom(book,changed)),changed.id);
@@ -121,7 +130,7 @@ function RoleWindow(p: Props) {
         <div className="t3b-mini">{p.person.name}的对话 · {book.rooms.length}</div>
         {book.rooms.map(row=><button key={row.id} className={"t3b-option"+(row===room?" is-on":"")} onClick={()=>open(book,row.id)}>
           <span>{row.label}</span><small>{row.pendingSend || (row.thread && !row.binding) ?
-            "待核实" : row.thread?countTime(row.updated):"未发送"}</small>
+            "待核实" : row.thread?countTime(row.updated):row.handoff?.strict?"只读草稿":"未发送"}</small>
           {row===room && <Check size={14}/>}
         </button>)}
         <button className="t3b-option" onClick={()=>add()}><MessageSquarePlus size={15}/>新建对话</button>
@@ -146,6 +155,7 @@ function RoomChat(p:RoomProps) {
   const draft=draftState.text;
   const [draftError,showDraftError]=useState("");
   const [excerpt,setExcerpt]=useState("");
+  const [transfer,openTransfer]=useState<{message:string;reply:string;excerpt:string;initial:"menu"|"transfer"}|null>(null);
   const [modelSearch,search]=useState("");
   const [pop,toggle]=useState<"model"|"details"|"rename"|"handoff"|null>(null);
   const [cross,setCross]=useState<BotModel|null>(null);
@@ -163,14 +173,17 @@ function RoomChat(p:RoomProps) {
   const preference=useModelDefaults(place,person.id,host,room,session.currentModel,draft,draftState.instanceId);
   const {planned,chosen,model}=preference;
   const modelName=chosen?.label ?? (planned ? "原模型不可用" : "选择模型");
-  const recalled = room.memory ? recall(notes,draft) : [];
+  const incoming=room.handoff && !room.thread ? room.handoff : null;
+  const duplicateHandoff=deliveredCopy(room,draftState);
+  const recalled = room.memory && !incoming && !duplicateHandoff ? recall(notes,draft) : [];
+  const sender=room.handoff?p.roles.find(role=>role.id===room.handoff?.from):null;
   const canSend=!!(host.ready && model && !chosen?.disabled && !session.busy && !room.pendingSend &&
-    !preference.error && !draftError &&
+    !incoming?.strict && !duplicateHandoff && !preference.error && !draftError &&
     !session.loading && !sending && !session.pending && !session.error && !cross);
   const native=()=>{session.openNative();p.onNative()};
   const amend=(text:string,persist=draftState.saved!==null)=>{
     try {
-      setDraft(writeDraft(draftKey,draftState,text,planned?.instanceId ?? null,persist));
+      setDraft(writeDraft(draftKey,draftState,text,planned?.instanceId ?? null,persist,room.handoff?.messageId));
       showDraftError("");
     } catch(e) {
       setDraft({...draftState,text});
@@ -188,7 +201,7 @@ function RoomChat(p:RoomProps) {
     try {
       p.save(confirmSend(room,pending.operationId,id));
       const sent=session.messages.find(m=>m.role==="user" && m.id===id);
-      if(sent && draft.trim() && userPart(sent.text)===draft.trim())amend("");
+      if(sent && draft.trim() && draftState.afterHandoff!==id && userPart(sent.text)===draft.trim())amend("");
       setOperation("");
     } catch(e) {setOperation(reason(e));}
   });
@@ -222,10 +235,11 @@ function RoomChat(p:RoomProps) {
         if(!mounted.current)throw new Error("当前角色窗口已关闭，未发送。");
         preference.verify();
         checkDraft(draftKey,draftState);
+        if (deliveredCopy(room,draftState)) throw Error("这份交接已经发送，请勿重复提交。");
         if(readBook(base).rev!==p.book.rev || loadVault(place).revision!==p.revision) {
           throw new Error("角色记忆或会话已由其他窗口更新，请重新载入后核对。");
         }
-        await session.send({text:makeTurn(person,recalled,question),title:name+" · "+(room.label==="新对话"?"对话 1":room.label),
+        await session.send({text:incoming?question:makeTurn(person,recalled,question),title:name+" · "+(room.label==="新对话"?"对话 1":room.label),
           modelSelection:model,onReserve:(thread,messageId,instanceId)=>{
             p.save(reserveSend(base,room,thread,messageId,instanceId));
           }});
@@ -260,6 +274,10 @@ function RoomChat(p:RoomProps) {
       feed.current?.contains(selected.getRangeAt(0).commonAncestorContainer);
     setExcerpt(local ? truncate(selected.toString().trim(),1500) : "");
     toggle("handoff");
+  }
+  function share(button:HTMLButtonElement,message:string,reply:string,initial:"transfer"|"menu"){
+    const content=button.closest(".t3b-message")?.querySelector(".t3h-bodytext")??null;
+    openTransfer({message,reply,initial,excerpt:selectedExcerpt(content,window.getSelection())});
   }
   const providerChanged=room.thread && session.currentModel && planned &&
     session.currentModel.instanceId !== planned.instanceId;
@@ -296,10 +314,16 @@ function RoomChat(p:RoomProps) {
           <Avatar avatar={person.avatar} size={29}/>
           <div className="t3b-message">
             <div className="t3b-who"><b>{name}</b><small>{m.time}</small></div>
-            <ChatMarkdown text={m.text} cwd={place.root} environmentId={EnvironmentId.make(place.environmentId)}
+            <div className="t3h-bodytext"><ChatMarkdown text={m.text} cwd={place.root} environmentId={EnvironmentId.make(place.environmentId)}
               parseRawHtml={false} previewMarkdownFences={false} renderInsights={false}
-              isStreaming={m===last&&session.busy} streamingId={m.id} className="t3b-markdown"/>
+              isStreaming={m===last&&session.busy} streamingId={m.id} className="t3b-markdown"/></div>
             <div className="t3b-actions">
+              <button type="button" className="t3h-open" aria-label="转交给角色" title="转交给角色"
+                disabled={m===last&&session.busy} onMouseDown={e=>e.preventDefault()}
+                onClick={e=>share(e.currentTarget,m.id,m.text,"transfer")}><Forward size={14}/>转交</button>
+              <button type="button" className="t3b-tool" aria-label="更多交接操作" title="邀请审查、汇报、创建任务或分享至会议室"
+                disabled={m===last&&session.busy} onMouseDown={e=>e.preventDefault()}
+                onClick={e=>share(e.currentTarget,m.id,m.text,"menu")}><Ellipsis size={16}/></button>
               <Tool title="摘录为记忆" action={()=>p.onMemory(truncate(m.text,1000))}><BookmarkPlus size={14}/></Tool>
               <Tool title="复制回复" action={()=>{void navigator.clipboard.writeText(m.text).then(()=>copyId(m.id)).catch(()=>setOperation("复制未完成，请选中文字复制。"))}}>
                 {copied===m.id?<Check size={14}/>:<Clipboard size={14}/>}
@@ -309,6 +333,13 @@ function RoomChat(p:RoomProps) {
         </article>)}
       {(sending || session.busy) && <div className="t3b-running" role="status"><LoaderCircle size={14} className="t3b-spin"/>{sending?"正在发送…":name+" 正在处理"}</div>}
     </div>
+    {transfer && room.thread && !session.error && session.messages.some(m=>m.id===transfer.message&&
+      m.role==="assistant"&&m.text===transfer.reply) &&
+      <HandoffDialog {...p} {...transfer} source={{role:person.id,thread:room.thread,message:transfer.message}}
+        check={()=>{
+          if(!mounted.current || loadVault(place).revision!==p.revision || readBook(base).rev!==p.book.rev)
+            throw Error("来源对话或角色已更新，请关闭并重新检查。");
+        }} onNotice={setOperation} onClose={()=>openTransfer(null)}/>}
     {pop && <div className="t3b-overlay" onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();toggle(null)}}}>
       <button className="t3b-dismiss" aria-label="关闭菜单" onClick={()=>toggle(null)}/>
       {pop==="rename" ? <form className="t3b-menu t3b-rename-form" onSubmit={e=>{
@@ -345,10 +376,10 @@ function RoomChat(p:RoomProps) {
       pop==="details" ? <div className="t3b-menu t3b-context">
         <div className="t3b-mini">这次发送给 {chosen?.provider??"所选服务商"} 的资料</div>
         <div className="t3b-mini">{preference.summary}</div>
-        <p>{person.soul}</p>
+        {!incoming&&!duplicateHandoff&&<p>{person.soul}</p>}
         {recalled.map(n=><p key={n.scope+n.key}><b>{n.key}</b> · {n.text}</p>)}
-        <div className="t3b-mini">人设随本次消息发送。T3 会保留会话历史，关闭记忆不会清除旧消息。</div>
-        <button className="t3b-option" onClick={()=>update({...room,memory:!room.memory})}>
+        <div className="t3b-mini">{duplicateHandoff?"原交接草稿已锁定，不会作为追问发送。":incoming?"交接首条只发送输入框中的正文，不附加人设或记忆。":"人设随本次消息发送。T3 会保留会话历史，关闭记忆不会清除旧消息。"}</div>
+        <button className="t3b-option" disabled={!!incoming} onClick={()=>update({...room,memory:!room.memory})}>
           <Brain size={15}/>{room.memory?"本对话停用记忆":"本对话启用记忆"}
         </button></div>:
       <div className="t3b-menu t3b-picker">
@@ -366,6 +397,16 @@ function RoomChat(p:RoomProps) {
       </div>}
     </div>}
     <div className="t3b-compose">
+      {duplicateHandoff&&!room.pendingSend&&<div className="t3b-alert" role="alert">
+        <span>这份交接已经发送。本窗口草稿已保留并锁定发送。请先核对原消息，复制要保留的修改后点“清空”，再填写新追问。</span>
+      </div>}
+      {room.handoff && <div className="t3h-receipt">
+        <b>{handoffLabels[room.handoff.kind]} · {sender?.name??"原角色"} → {name}</b>
+        <span>编号 {room.handoff.id.slice(0,8)} · 来源修订 {room.handoff.revision}</span>
+        {incoming ? <span>{incoming.strict?"严格只读草稿。当前宿主无法保证只读，已锁定发送。":
+          "仅发送下方正文，不附带人设或记忆。请核对收件模型。"}</span> :
+          <span>{room.pendingSend?.messageId===room.handoff.messageId?"交接待核实":"已关联首条消息"}</span>}
+      </div>}
       {room.pendingSend && !sending && <div className="t3b-alert" role="status">
         <span>发送结果待核实，不会重发。请核对 T3 原生记录。</span>
         <button type="button" onClick={p.reload}>重新核对</button>

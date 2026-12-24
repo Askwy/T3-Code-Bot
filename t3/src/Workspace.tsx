@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Bot, Check, Columns2, Database, GripHorizontal, Maximize2, Minus, PanelLeft, PanelRight,
+import { Bell, Bot, Check, ClipboardList, Columns2, Database, GripHorizontal, Maximize2, MessagesSquare, Minus, PanelLeft, PanelRight,
   Plus, Search, SquareArrowOutUpRight, UserRoundPlus, UsersRound, X } from "lucide-react";
 import { Avatar, PortraitSheet } from "./Avatar";
 import type { Layout, PanelProps } from "./entry";
@@ -13,6 +13,11 @@ import { loadVault, vaultStorageKey, type Persona, type Vault } from "./storage"
 import "./workspace.css";
 import { ArchiveDialog } from "./ArchiveDialog";
 import { archiveKey, connection, disconnect, frozen, linked, refreshArchive, verifyArchive } from "./archive";
+import { Board, useBoardInbox } from "./Board";
+import { Meeting } from "./Meeting";
+import { directOnly, useProjectInbox } from "./collaboration";
+import type { TaskDraft } from "./boardState";
+import "./collaboration.css";
 
 const modes = [
   ["desk", "角色工作台", PanelLeft], ["dock", "右侧随聊", PanelRight],
@@ -46,6 +51,11 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
   const bound=linked(place);
   const connected=connection(place);
   const needsLink=frozen(place)&&(!bound||!connected||!canConnect);
+  const [surface,openSurface]=useState<null|{tab:"meeting";seed:string}|{tab:"tasks"|"inbox";draft:TaskDraft|null}>(null);
+  const inbox=useProjectInbox(place,host.ready,()=>change(null));
+  const unread=useBoardInbox(place,inbox.alerts,canConnect);
+  function stageTask(draft:TaskDraft){openSurface({tab:"tasks",draft});}
+  function share(seed:string){openSurface({tab:"meeting",seed});}
   const [size,setSize]=useState(0);
   const [offset,move]=useState<{x:number;y:number}|null>(null);
   const shell=useRef<HTMLDivElement>(null);
@@ -165,13 +175,13 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
   return <div className="t3b" data-mode={layout} ref={shell} aria-label="Bot 角色面板"
     style={float&&offset?{left:"clamp(0px,"+offset.x+"px,100% - var(--b-fw))",top:"clamp(0px,"+offset.y+"px,100% - var(--b-fh))",right:"auto"}:undefined}
     onKeyDown={e=>{
-      if(e.key==="Escape"&&!e.nativeEvent.isComposing){
+      if(!surface&&e.key==="Escape"&&!e.nativeEvent.isComposing){
         if(editor!==false)edit(false);else if(pick)pickList(false);else if(drawer)inspect(null);else if(!e.defaultPrevented)change(null);
       }
       e.stopPropagation();
     }}>
     <PortraitSheet/>
-    <div className="t3b-tools" onPointerDown={startDrag} onPointerMove={dragWindow}
+    <div className="t3b-tools" inert={!!surface} onPointerDown={startDrag} onPointerMove={dragWindow}
       onLostPointerCapture={()=>{drag.current=null}}>
       {float && <GripHorizontal size={15} className="t3b-grip"/>}
       {layout==="mini"?<button className="t3b-mini-title" onClick={()=>swap("float")}>
@@ -198,6 +208,23 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
       <Tool title="关闭面板并返回主对话" test="t3b-close" action={()=>swap(null)}><X size={16}/></Tool>
     </div>
     {layout!=="mini"&&<>
+      {surface&&<div className="t3b-modal t3bc-modal" onKeyDown={e=>e.stopPropagation()}>
+        {surface.tab==="meeting"?<Meeting place={place} host={host} vault={vault} directOnly={directOnly}
+          seed={surface.seed} onTask={stageTask} onClose={()=>openSurface(null)}/>:
+          <Board place={place} vault={vault} initial={surface.tab} draft={surface.draft}
+            onClose={()=>openSurface(null)} alerts={inbox.alerts} onOpen={inbox.open} canConnect={canConnect}/>}
+      </div>}
+      <div className="t3bc-body" inert={!!surface}>
+      <nav className="t3bc-nav" aria-label="项目协作">
+        <button type="button" data-testid="t3b-meet" onClick={()=>share("")} disabled={needsLink}>
+          <MessagesSquare size={15}/>{directOnly?"点名提问":"会议室"}</button>
+        <button type="button" data-testid="t3b-board" onClick={()=>openSurface({tab:"tasks",draft:null})}>
+          <ClipboardList size={15}/>任务看板</button>
+        <button type="button" data-testid="t3b-inbox" onClick={()=>openSurface({tab:"inbox",draft:null})}>
+          <Bell size={15}/>消息中心{unread>0&&<span className="t3bc-counter">{unread>99?"99+":unread}</span>}</button>
+        <div className="t3b-flex"/>
+        <span className="t3bc-source" title={place.root}>{place.project}</span>
+      </nav>
       {archive&&canConnect&&<ArchiveDialog scope={place} onClose={()=>showArchive(false)}
         onReady={data=>{save(data,active.id);showArchive(false)}}/>}
       {needsLink?<div className="t3b-alert" role="status">
@@ -220,6 +247,7 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
         <div className={"t3b-work"+(split?" is-paired":"")}>
           {cards.map(person=>
             <RoleChat key={person.id} place={place} host={host} person={person}
+              roles={roles} onOpenRole={choose} onTask={stageTask} onShare={share}
               notes={vault.notes[person.id]??[]} revision={vault.revision} focus={person.id===active.id}
               onFocus={()=>{if(active.id!==person.id)focus(person.id)}} quote={quote}
               onMemory={seed=>{if(drawer?.roleId===person.id&&!seed)inspect(null);else inspect({roleId:person.id,...(seed?{seed}:{})})}}
@@ -243,6 +271,7 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
       </div>
       {editor!==false && <div className="t3b-modal"><PersonaEditor scope={place} vault={vault} role={editor} onVault={save} onClose={()=>edit(false)}/></div>}
       </>}
+      </div>
     </>}
   </div>;
 }

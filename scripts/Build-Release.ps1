@@ -91,9 +91,22 @@ if ($PSBoundParameters.ContainsKey('WebView2Package')) {
     Assert-ReleaseItem $WebView2Package $false
 }
 
+$manifestPath = Join-Path $sourceRoot 'package.json'
+Assert-ReleaseItem $manifestPath $false
+$manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+if ($manifest.name -cne 'bot' -or $manifest.version -isnot [string] -or
+    $manifest.version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?\z') { throw 'Invalid bot release version.' }
+
+# Include the local guides linked from the panel, collaboration and rollback instructions.
+$panelDocs = @('docs/ARCHIVE.md', 'docs/COLLABORATION.md', 'docs/PANEL-SETUP.md',
+    'docs/dynamic-dev/DOCTOR.md', 'docs/dynamic-dev/GLOSSARY.md', 'docs/dynamic-dev/GUIDE.md',
+    'docs/dynamic-dev/HOST.md', 'docs/dynamic-dev/INSTALL.md', 'docs/dynamic-dev/MODELS.md',
+    'docs/dynamic-dev/PILOT.md', 'docs/dynamic-dev/ROLES.md', 'docs/dynamic-dev/ROLLBACK.md',
+    'docs/dynamic-dev/TASKS.md', 'docs/dynamic-dev/WORKFLOW.md')
 # Only known directories and specific offline samples are eligible. Do not walk the checkout.
-$fixed = @('.gitignore', '.gitattributes', 'AGENTS.md', 'bot.cmd', 'GLOSSARY-MAP.md',
+$fixed = $panelDocs + @('.gitignore', '.gitattributes', 'AGENTS.md', 'bot.cmd', 'GLOSSARY-MAP.md',
     'Install-DynamicDev.ps1', 'package.json', 'README.md', 'scripts/Build-Release.ps1',
+    'docs/BUILD.md', 'docs/P0.md', 'docs/P2.md', 'docs/P3.md', 'docs/P4.md', 'docs/P5.md', 'docs/SOAK.md', 'docs/V1.md',
     'docs/role-workspace.png', 'docs/role-dock.png', 'docs/role-split.png', 'docs/role-float.png',
     'examples/README.md', 'examples/demo.json', 'examples/structured.json',
     'examples/incompatible.json', 'examples/host-fixture.json', 'panel/DynamicDevPanel.cs', 'panel/view.html')
@@ -101,11 +114,17 @@ $patterns = @{
     'src' = '\.(mjs|d\.ts)$'
     'test' = '\.test\.mjs$'
     'tests' = '\.test\.mjs$'
-    'docs' = '\.md$'
-    'docs/dynamic-dev' = '\.md$'
 }
-foreach ($folder in (@($patterns.Keys) + @('examples', 'panel', 'scripts'))) {
+foreach ($folder in (@($patterns.Keys) + @('docs', 'docs/dynamic-dev', 'examples', 'panel', 'scripts'))) {
     Assert-BuildDirectory (Join-Path $sourceRoot $folder)
+}
+# Keep the explicit role-profile warning even though only named guides can enter the archive.
+foreach ($folder in 'docs', 'docs/dynamic-dev') {
+    foreach ($name in 'SOUL.md', 'MEMORY.md') {
+        if (Test-Path -LiteralPath (Join-Path $sourceRoot $folder $name)) {
+            throw "Unexpected release filename: $name"
+        }
+    }
 }
 $relative = [IO.Path]::GetRelativePath($sourceRoot, $dest).Replace('\', '/')
 if ($dest -eq [IO.Path]::GetPathRoot($dest) -or $dest -match '(^|[\\/])\.git([\\/]|$)' -or
@@ -125,33 +144,37 @@ $fixed += @('t3/README.md','t3/prepare.mjs','t3/Build-Frontend.ps1','t3/Build-Pa
     't3/src/archive.ts','t3/src/ArchiveDialog.tsx','t3/src/core/archive-wire.d.mts','t3/src/archive.browser.test.tsx',
     't3/src/modelDefaults.tsx','t3/src/modelDefaults.css','t3/src/modelDefaults.test.ts','t3/src/modelDefaults.browser.test.tsx',
     't3/src/recovery.ts','t3/src/recovery.test.ts',
+    't3/src/HandoffDialog.tsx','t3/src/handoff.ts','t3/src/handoff.css',
+    't3/src/handoff.test.ts','t3/src/handoff.browser.test.tsx',
+    't3/src/Board.tsx','t3/src/boardState.ts','t3/src/boardBridge.ts','t3/src/board.css',
+    't3/src/board.test.ts','t3/src/Board.browser.test.tsx',
+    't3/src/collaboration.ts','t3/src/collaboration.test.ts','t3/src/collaboration.css','t3/src/Collaboration.browser.test.tsx',
     't3/patches/preserve-usage.patch','t3/patches/README.md','t3/src/core/role-memory.d.mts',
     't3/src/Avatar.tsx','t3/src/avatars.svg','t3/src/entry.css','t3/src/entry.tsx','t3/src/host.ts',
     't3/src/host.test.ts','t3/src/Inspector.tsx','t3/src/inspector.css','t3/src/RoleChat.tsx',
     't3/src/rooms.ts','t3/src/storage.ts','t3/src/storage.test.ts','t3/src/workspace.css',
     't3/src/Workspace.tsx','t3/src/Bot.browser.test.tsx','t3/src/Rooms.browser.test.tsx')
+# The direct question UI and group meetings share the same source modules.
+$fixed += @('t3/src/Meeting.tsx','t3/src/meeting.css','t3/src/meetingState.ts','t3/src/meeting.test.ts',
+    't3/src/Meeting.browser.test.tsx','t3/src/discussion.ts','t3/src/discussion.test.ts')
 foreach ($folder in $patterns.Keys) {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $sourceRoot $folder) -Force -File) {
         if ($file.Name -cnotmatch $patterns[$folder] -or $file.Name.StartsWith('.')) { continue }
-        # Local planning/review records are not part of the distributable.
-        if ($folder -eq 'docs' -and $file.Name -like 'DEVELOPMENT-PLAN*.md') { continue }
-        if ($file.Name -in 'SOUL.md', 'MEMORY.md' -or
-            $file.Name -notmatch '\A[\p{L}\p{N}][\p{L}\p{N} ._-]*\z' -or
+        if ($file.Name -notmatch '\A[\p{L}\p{N}][\p{L}\p{N} ._-]*\z' -or
             $file.Name -match '(^|\.)(tmp|temp|bak|private|local|snapshot)\.') {
             throw "Unexpected release filename: $($file.Name)"
         }
         $fixed += "$folder/$($file.Name)"
     }
 }
+$missing = $fixed.Where({ ![IO.File]::Exists((Join-Path $sourceRoot $_)) })
+if ($missing.Count) { throw "Missing release files: $($missing -join ', ')" }
 $files = @{}
 foreach ($name in $fixed) {
     $file = Join-Path $sourceRoot $name
     Assert-ReleaseItem $file $false
     $files.Add($name, $file)
 }
-$manifest = [IO.File]::ReadAllText($files['package.json']) | ConvertFrom-Json
-if ($manifest.name -cne 'bot' -or $manifest.version -isnot [string] -or
-    $manifest.version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?\z') { throw 'Invalid bot release version.' }
 
 $sourceName = "bot-$($manifest.version).zip"
 $desktopName = "bot-$($manifest.version)-win-x64.zip"
@@ -196,6 +219,10 @@ try {
 
     $sample = Join-Path $work 'bot-panel.html'
     $node = Get-Command node -CommandType Application | Select-Object -First 1 -ExpandProperty Source
+    $cliVersion = & $node --permission "--allow-fs-read=$tree" $files['src/bot.mjs'] --version
+    if ($LASTEXITCODE -ne 0 -or $cliVersion -isnot [string] -or $cliVersion -cne "bot $($manifest.version)") {
+        throw 'Packaged CLI version does not match the release manifest.'
+    }
     & $node --disable-warning=ExperimentalWarning --permission "--allow-fs-read=$tree" "--allow-fs-write=$sample" `
         $files['src/bot.mjs'] panel demo --snapshot $sample | Out-Null
     if ($LASTEXITCODE -ne 0 -or ![IO.File]::Exists($sample)) { throw 'Offline panel export failed.' }
@@ -209,9 +236,8 @@ try {
         # Include the source CLI so optional pairing always uses this version.
         $bundle = @{}
         foreach ($name in $files.Keys) {
-            if ($name -match '^(t3/|src/|examples/)' -or $name -in @(
-                'LICENSE','bot.cmd','package.json','SECURITY.md','KNOWN_ISSUES.md',
-                'docs/PANEL-SETUP.md','docs/ARCHIVE.md','panel/view.html'
+            if ($name -match '^(t3/|src/|examples/)' -or $name -in $panelDocs -or $name -in @(
+                'LICENSE','bot.cmd','package.json','SECURITY.md','KNOWN_ISSUES.md','panel/view.html'
             )) { $bundle[$name] = $files[$name] }
         }
         New-BotArchive (Join-Path $work $panelName) $bundle

@@ -1,0 +1,73 @@
+/* The native dialog can use the full window even when a role is in a narrow pane. */
+.t3h-open {
+  display:inline-flex;align-items:center;gap:5px;padding:4px 8px;
+  font-weight:550;font-size:12px;color:var(--b-sub);border-radius:7px;
+}
+.t3h-open:hover {color:var(--b-accent);background:var(--b-mark)}
+.t3h-bodytext {min-width:0}
+.t3h-receipt {
+  border-inline-start:3px solid var(--b-accent);padding:6px 10px;margin-bottom:7px;
+  display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 8px;font-size:11px;
+  color:var(--b-sub);background:var(--b-mark);border-radius:2px 8px 8px 2px;overflow-wrap:anywhere;
+}
+.t3h-receipt b {color:var(--b-ink);font-weight:590}
+.t3h-receipt span:last-child {flex-basis:100%}
+.t3h {
+  margin:auto;padding:0;width:min(532px,calc(100vw - 28px));
+  max-height:min(790px,calc(100dvh - 36px));box-sizing:border-box;
+  background:var(--b-card);color:var(--b-ink);border:1px solid var(--b-line);
+  border-radius:17px;box-shadow:0 20px 70px #0e0c2929,0 4px 12px #0e0c2917;
+  overflow:hidden;text-align:left;overflow-wrap:anywhere;font:inherit;
+}
+.t3h[open] {display:flex;flex-direction:column}
+.t3h::backdrop {background:rgb(23 23 41 / 38%)}
+.t3h header,.t3h footer>div,.t3h-recipient,.t3h-menu button,.t3h-choices,.t3h-choices button,.t3h .t3h-flag {
+  display:flex;align-items:center;gap:9px;min-width:0;
+}
+.t3h header {padding:14px 18px;border-bottom:1px solid var(--b-line)}
+.t3h header>div,.t3h-recipient>div,.t3h-menu span {flex:1;min-width:0}
+.t3h header strong {font-size:15px;font-weight:650}
+.t3h header small,.t3h-recipient small,.t3h-menu small {
+  display:block;color:var(--b-sub);font-size:11.5px;line-height:1.5;
+}
+.t3h .t3h-menu,.t3h .t3h-body {overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin}
+.t3h .t3h-menu {padding:8px}
+.t3h .t3h-menu button {padding:12px;text-align:left;width:100%;border-radius:10px;gap:12px}
+.t3h-menu button:hover,.t3h-menu button:focus-visible {background:var(--b-hover)}
+.t3h-menu button>svg {color:var(--b-accent);flex:none}
+.t3h-menu button>svg:last-child {color:var(--b-sub)}
+.t3h .t3h-body {padding:14px 18px;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.t3h-choices {flex-wrap:wrap;gap:6px}
+.t3h-choices button {
+  padding:5px 10px 5px 6px;border:1px solid var(--b-line);border-radius:20px;
+  min-height:32px;gap:5px;font-size:12px;
+}
+.t3h-choices button[aria-pressed=true] {
+  border-color:var(--b-accent);background:var(--b-mark);color:var(--b-accent);
+}
+.t3h section {display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.t3h section+section {border-top:1px solid var(--b-line);padding-top:15px;margin-top:8px}
+.t3h p,.t3h small {font-size:12px;line-height:1.6;color:var(--b-sub)}
+.t3h p[role=alert] {color:var(--destructive);margin-bottom:6px}
+.t3h label {display:grid;gap:4px;min-width:0;font-size:12.5px;font-weight:540}
+.t3h textarea,.t3h input:not([type=checkbox]) {
+  font:inherit;font-size:13px;line-height:1.55;font-weight:400;color:var(--b-ink);
+  padding:7px 9px;background:var(--b-paper);border:1px solid var(--b-line);
+  border-radius:8px;resize:vertical;min-width:0;width:100%;max-height:220px;
+}
+.t3h input[type=checkbox] {accent-color:var(--b-solid)}
+.t3h :is(input,textarea,button,summary):focus-visible {outline:2px solid var(--b-accent);outline-offset:1px}
+.t3h .t3h-link,.t3h summary {color:var(--b-accent);font-size:12px;text-align:left;cursor:pointer;justify-self:start}
+.t3h .t3h-flag {cursor:pointer;gap:6px}
+.t3h .t3h-existing,.t3h pre,.t3h .t3h-tip {padding:10px 12px;background:var(--b-side);border-radius:8px}
+.t3h pre {margin-top:6px;white-space:pre-wrap;font:inherit;font-size:12px;max-height:180px;overflow:auto}
+.t3h .t3h-existing {display:grid;gap:5px}
+.t3h .t3h-pair {display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.t3h footer {border-top:1px solid var(--b-line);padding:10px 18px 13px}
+.t3h footer>div {justify-content:flex-end;gap:10px;margin-top:7px}
+.t3h footer button {padding:7px 12px;border-radius:8px}
+.t3h footer .t3b-primary {margin:0}
+@media (max-width:420px) {
+  .t3h .t3h-pair {grid-template-columns:minmax(0,1fr)}
+  .t3h header,.t3h footer,.t3h .t3h-body {padding:11px 13px}
+}

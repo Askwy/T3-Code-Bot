@@ -1,0 +1,95 @@
+import { createMemoryHistory } from "@tanstack/react-router";
+import "../index.css";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import type * as Context from "effect/Context";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+import { AppRoot } from "~/AppRoot";
+import "~/components/ChatView";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { getRouter } from "~/router";
+import { ENVIRONMENT_ID, PROJECT_ID, installFakeEnvironment, threadWithHistory, dispatchedCommands,
+  CODEX_PROVIDER, type FakeDriver } from "../../test/fakeEnvironment";
+import { render } from "../../test/render";
+import { confirmSend, reserveSend, roomKey, readBook, writeBook } from "./rooms";
+import { directOnly } from "./collaboration";
+import { boardKey,loadBoard } from "./boardState";
+
+vi.mock("../../../../packages/client-runtime/src/connection/driver.ts",async(importOriginal)=>{
+  const [actual,{fakeDriver},Layer]=await Promise.all([
+    importOriginal<{readonly ConnectionDriver:Context.Key<unknown,FakeDriver>}>(),
+    import("../../test/fakeEnvironment"),import("effect/Layer")]);
+  return {...actual,layer: Layer.succeed(actual.ConnectionDriver,fakeDriver)};
+});
+
+it("C01 / C06 在 T3 工作台手动分享摘录、取消提问、保存本地草案，窄窗能打开消息中心",async()=>{
+  const main=threadWithHistory("cooperation-main",1);
+  const seed=threadWithHistory("cooperation-review",1);
+  const design={...seed,title:"设计讨论",supervisedBot:true,items:seed.items.map(item=>
+    item.type==="assistant_message"?{...item,text:"中文在上，英文在下。此句未选择，不要发送。"}:item)};
+  using _env=installFakeEnvironment([main,design],{providers:[CODEX_PROVIDER]});
+  __setClientSettingsForTests({...DEFAULT_CLIENT_SETTINGS,language:"zh",onboardingCompletedAt:"2026-08-01T00:00:00Z"});
+  const place={environmentId:ENVIRONMENT_ID,projectId:PROJECT_ID,root:"/workspace/render"};
+  const key=roomKey(place,"lan"),tasks=boardKey(place);
+  localStorage.removeItem(tasks);
+  localStorage.removeItem(key);
+  const book=readBook(key),first=design.runs[0]!;
+  const pending=reserveSend(key,book.rooms[0]!,design.id,first.userMessageId,first.providerInstanceId);
+  writeBook(key,book,[confirmSend(pending,pending.pendingSend!.operationId,first.userMessageId)]);
+  const router=getRouter(createMemoryHistory({initialEntries:["/"+ENVIRONMENT_ID+"/"+main.id]}));
+  await router.load();
+  await page.viewport(1440,932);
+  const container=document.createElement("div");
+  container.id="root";
+  container.style.height="100dvh";
+  await using _app=await render(<AppRoot router={router}/>,{router:false,container});
+  const b=(id:string)=>page.getByTestId("t3b-"+id);
+  const button=(name:string)=>page.getByRole("button",{name,exact:true});
+  await userEvent.click(b("toggle"));
+  await userEvent.click(b("role-lan"));
+  await expect.element(button("更多交接操作")).toBeVisible();
+  await userEvent.click(button("更多交接操作"));
+  await userEvent.click(page.getByRole("button",{name:/分享到会议室/}));
+  const excerpt=page.getByLabelText("交接摘录");
+  await expect.element(excerpt).toHaveValue("");
+  await userEvent.fill(excerpt,"中文在上，英文在下。");
+  await userEvent.click(button("放入会议草稿"));
+  await expect.element(page.getByLabelText("共享摘录")).toHaveValue("中文在上，英文在下。");
+  if(directOnly)await expect.element(button("独立评审")).not.toBeInTheDocument();
+  else await expect.element(button("独立评审")).toBeVisible();
+  await userEvent.fill(page.getByLabelText("议题"),"支持字号实时预览吗？");
+  await userEvent.click(button("@阿泽"));
+  const picker=page.getByRole("combobox",{name:"阿泽的发言模型"});
+  const chosen=(picker.element() as HTMLSelectElement).options[1]!;
+  expect(chosen.disabled).toBe(false);
+  await userEvent.selectOptions(picker,chosen.label);
+  await userEvent.click(button("核对发言"));
+  await expect.element(button("发送给 阿泽")).toBeDisabled();
+  await userEvent.click(button("关闭会议室"));
+  await userEvent.click(button("更多交接操作"));
+  await userEvent.click(page.getByRole("button",{name:/创建任务/}));
+  await userEvent.fill(page.getByLabelText("交接摘录"),"中文在上，英文在下。");
+  await userEvent.fill(page.getByLabelText("任务标题"),"复核字幕顺序");
+  await userEvent.click(button("预览任务草案"));
+  await expect.element(b("board-dialog")).toBeVisible();
+  await expect.element(page.getByLabelText("任务标题")).toHaveValue("复核字幕顺序");
+  await userEvent.click(button("保存本机草案"));
+  await vi.waitFor(()=>expect(loadBoard(tasks).drafts.length).toBe(1));
+  expect(JSON.stringify(loadBoard(tasks))).not.toContain("此句未选择");
+  await userEvent.click(button("关闭任务与消息"));
+  await userEvent.click(b("mode-float"));
+  await page.viewport(560,760);
+  await userEvent.click(b("inbox"));
+  await expect.element(button("关闭任务与消息")).toBeVisible();
+  const surface=b("board-dialog").element();
+  expect(surface.scrollWidth).toBeLessThanOrEqual(surface.clientWidth+1);
+  await userEvent.click(button("关闭任务与消息"));
+  await userEvent.click(b("meet"));
+  const dialog=page.getByRole("dialog",{name:directOnly?"点名提问":"项目会议室"});
+  await expect.element(dialog).toBeVisible();
+  expect(dialog.element().scrollWidth).toBeLessThanOrEqual(dialog.element().clientWidth+1);
+  await userEvent.click(button("关闭会议室"));
+  expect(dispatchedCommands().filter(c=>c.type==="message.dispatch")).toHaveLength(0);
+  localStorage.removeItem(key);
+  localStorage.removeItem(tasks);
+},25000);

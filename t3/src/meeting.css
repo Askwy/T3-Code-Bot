@@ -1,0 +1,89 @@
+.t3bm {
+  width:min(740px,100%);max-width:100%;min-width:0;min-height:0;
+  max-height:100%;display:flex;flex-direction:column;
+  background:var(--b-card);color:var(--b-ink);border:1px solid var(--b-line);
+  border-radius:16px;box-shadow:var(--b-shadow);overflow:hidden;
+  container:bot-meeting / inline-size;overflow-wrap:anywhere;
+}
+.t3bm button,.t3bm select,.t3bm textarea,.t3bm input{font:inherit;color:inherit}
+.t3bm button,.t3bm summary,.t3bm select{cursor:pointer}
+.t3bm button:disabled,.t3bm select:disabled{cursor:default;opacity:.5}
+.t3bm :is(button,input,select,summary,textarea):focus-visible{outline:2px solid var(--b-accent);outline-offset:1px}
+.t3bm small,.t3bm-hint,.t3bm-head span,.t3bm footer [role=status]{color:var(--b-sub);font-size:12px;line-height:1.65}
+.t3bm-head,.t3bm-line,.t3bm-buttons,.t3bm-links,.t3bm-head .t3bm-mark,.t3bm-quantity,
+.t3bm-roles,.t3bm-roles button,.t3bm-member,.t3bm-check,.t3bm-quantity label{display:flex;align-items:center;gap:8px;min-width:0}
+.t3bm-head{padding:13px 18px;gap:11px;border-bottom:1px solid var(--b-line);flex:none}
+.t3bm-head .t3bm-mark{background:var(--b-mark);color:var(--b-accent);width:34px;height:34px;border-radius:10px;justify-content:center;flex:none}
+.t3bm-head div{flex:1;min-width:0}
+.t3bm-head span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.t3bm-head h2{font-size:15px;font-weight:650;line-height:1.35}
+.t3bm h3{white-space:pre-wrap;font-size:15px;font-weight:600;line-height:1.55}
+.t3bm-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  display:flex;flex-direction:column;padding:16px 20px 20px;gap:13px}
+.t3bm-scroll>*{flex:none}
+.t3bm-setup,.t3bm-input,.t3bm-members,.t3bm-model{display:grid;grid-template-columns:minmax(0,1fr);gap:11px}
+.t3bm-input{font-weight:600;gap:6px}
+.t3bm nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:3px;background:var(--b-hover);border-radius:10px;gap:3px}
+.t3bm nav button{border-radius:7px;padding:6px 3px;font-weight:550;color:var(--b-sub)}
+.t3bm nav button[aria-pressed=true]{background:var(--b-paper);color:var(--b-accent);box-shadow:0 1px 3px #1111}
+.t3bm textarea,.t3bm select{min-width:0;max-width:100%;width:100%;border-radius:9px;background:var(--b-paper);
+  border:1px solid var(--b-line);padding:8px 10px;line-height:1.6;font-weight:400;font-size:13px}
+.t3bm textarea{display:block;resize:vertical;min-height:52px;max-height:230px}
+.t3bm select{height:34px;padding:0 8px;text-overflow:ellipsis}
+.t3bm option{color:var(--b-ink);background:var(--b-paper)}
+.t3bm-roles,.t3bm-quantity,.t3bm-line,.t3bm-buttons,.t3bm-links{flex-wrap:wrap}
+.t3bm-roles{max-height:174px;overflow:auto;scrollbar-width:thin;padding:3px}
+.t3bm-roles button{max-width:100%;gap:6px;padding:5px 10px 5px 6px;border-radius:18px;border:1px solid var(--b-line)}
+.t3bm-roles button span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.t3bm-roles button[aria-pressed=true]{background:var(--b-mark);color:var(--b-accent);border-color:var(--b-accent)}
+.t3bm-members{border:1px solid var(--b-line);padding:10px 12px;border-radius:10px;gap:7px}
+.t3bm-member strong{min-width:0;flex:0 1 132px;font-size:12px;font-weight:560}
+.t3bm-model{flex:1;gap:5px;min-width:0}
+.t3bm-quantity{gap:8px 20px}
+.t3bm-quantity label{font-size:12px}
+.t3bm-quantity select{width:64px}
+.t3bm-check{align-items:flex-start;line-height:1.6;cursor:pointer}
+.t3bm-check input{width:15px;height:15px;margin-top:3px;flex:none;accent-color:var(--b-accent)}
+.t3bm-line{justify-content:space-between}
+.t3bm-line b{font-weight:600}
+.t3bm-warning,.t3bm small.t3bm-warn{color:var(--b-accent);background:var(--b-mark);border-radius:8px;padding:7px 10px;font-size:12px;line-height:1.6}
+.t3bm-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.t3bm-cards.is-review{grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
+.t3bm-cards article,.t3bm-details{border:1px solid var(--b-line);border-radius:11px;min-width:0;padding:11px 13px}
+.t3bm-cards article{align-self:start}
+.t3bm-cards article>small{display:block;user-select:text}
+.t3bm-cards article:is([data-state=running],[data-state=stopping],[data-state=unknown]){
+  border-color:color-mix(in srgb,var(--b-accent) 60%,var(--b-line));background:var(--b-mark)}
+.t3bm-cards article[data-state=answered] .t3bm-line small{color:var(--b-accent)}
+.t3bm-cards article p,.t3bm-details p{white-space:pre-wrap;user-select:text;line-height:1.75;margin-top:8px;
+  max-height:290px;overflow:auto;scrollbar-width:thin}
+.t3bm-details summary{color:var(--b-ink);font-weight:560;font-size:12px}
+.t3bm-details summary svg{display:inline;vertical-align:middle;margin-right:3px}
+.t3bm-details textarea{margin-top:10px}
+.t3bm-links{gap:5px 14px;justify-content:flex-end;margin-top:8px}
+.t3bm-links button{color:var(--b-accent);font-size:12px;font-weight:550;padding-block:4px}
+.t3bm-links button:enabled:hover{text-decoration:underline}
+.t3bm footer{flex:none;border-top:1px solid var(--b-line);padding:12px 20px;background:var(--b-side)}
+.t3bm footer [role=alert]{margin-bottom:7px}
+.t3bm-buttons{justify-content:flex-end}
+.t3bm-buttons button{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:7px 11px;
+  line-height:1.5;border-radius:8px;font-size:12px;font-weight:580;overflow-wrap:anywhere;max-width:100%}
+.t3bm-buttons .t3bm-primary{background:var(--b-solid);color:#fff}
+.t3bm-buttons .t3bm-secondary{border:1px solid var(--b-line);background:var(--b-paper)}
+.t3bm-buttons .t3bm-stop{background:var(--b-ink);color:var(--b-paper)}
+.t3bm-buttons button:enabled:hover,.t3bm-roles button[aria-pressed=false]:hover{box-shadow:inset 0 0 0 1px var(--b-accent)}
+@container bot-meeting (width < 460px) {
+  .t3bm-head,.t3bm footer{padding:9px 12px}
+  .t3bm-head .t3bm-mark{display:none}
+  .t3bm-scroll{padding:12px;gap:10px}
+  .t3bm-setup{gap:8px}
+  .t3bm-member{flex-wrap:wrap;gap:5px}
+  .t3bm-member strong{flex-basis:100%}
+  .t3bm-member+.t3bm-member{border-top:1px solid var(--b-line);padding-top:7px}
+  .t3bm-model select{font-size:12px}
+  .t3bm-quantity{gap:6px 13px}
+  .t3bm-quantity select{width:51px;padding:0 4px}
+  .t3bm-buttons{gap:5px}
+  .t3bm-buttons button{padding:6px 9px}
+  .t3bm footer [role=status]{font-size:11px}
+}

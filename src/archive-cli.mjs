@@ -63,7 +63,9 @@ export async function serveArchive(store) {
       try {
         if (request.binding !== store.scope) fail('ROLE_ARCHIVE','环境、项目或实际目录不匹配。')
         result = store.run(request.message)
-      } catch (e) {result = {error:safeError(e)}}
+      } catch (e) {
+        result = {error:safeError(e), ...(e?.definitelyRejected === true ? {code:'REJECTED'} : {})}
+      }
       const sealed = await seal(secret,'reply:' + request.requestId,result)
       res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':sealed.length})
       res.end(sealed)

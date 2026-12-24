@@ -2,11 +2,11 @@
 
 [简体中文](README.md) · **English**
 
-> **What's new in 1.2.0** — Set model defaults per role, resume verified conversations after a rename, and turn selected text into a handoff draft. The panel and CLI can optionally use a [shared local archive](docs/ARCHIVE.md). [Release notes](CHANGELOG.md) · [Setup and rollback](docs/PANEL-SETUP.md)
+> **Local builds only** — 1.3.0 adds handoffs, manual recipient selection, and a project task board. 1.3.1 adds meetings and coordinator summaries. All GitHub downloads below are for the [published 1.2.0 release](https://github.com/Askwy/T3-Code-Bot/releases/tag/v1.2.0). [Collaboration guide in Chinese](docs/COLLABORATION.md) · [Changelog](CHANGELOG.md) · [Setup and rollback](docs/PANEL-SETUP.md)
 
 Work with several AI roles in one T3 Code project. Ask a designer how to lay out bilingual subtitles in one pane and a developer how to preview font changes in the other. Each role keeps its own conversation history, leaving the main thread free for decisions about the player as a whole.
 
-[Set up the role panel](#set-up-the-role-panel) · [Try the CLI offline](#try-the-cli-offline) · [Download v1.2.0](https://github.com/Askwy/T3-Code-Bot/releases/tag/v1.2.0) · [Known issues](KNOWN_ISSUES.md)
+[Set up the role panel](#set-up-the-role-panel) · [Work with two roles](#work-with-two-roles) · [Try the CLI offline](#try-the-cli-offline) · [Known issues](KNOWN_ISSUES.md)
 
 ![Two T3 Code conversations side by side. Xiaolan discusses subtitle layout and Aze explains live previews.](docs/role-split.png)
 
@@ -20,8 +20,8 @@ You can use either part of the project on its own.
 These steps cover **Windows with T3 Code Desktop**. You can build and load the panel without installing the CLI or migrating a task database. The panel uses Chinese labels, so this guide includes the labels you’ll see on screen.
 
 1. Install Git, PowerShell 7, Node.js, and pnpm. The first build downloads T3 Code and its dependencies. For a matching toolchain, use Node.js 26.14.0 and pnpm 12.26.0, and review [how the build selects a pinned T3 Code revision](docs/PANEL-SETUP.md).
-2. Download [bot-1.2.0-t3.zip](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.2.0/bot-1.2.0-t3.zip), check its hash against [SHA256SUMS.txt](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.2.0/SHA256SUMS.txt), and extract the entire archive. It contains the panel source and build scripts. If you already cloned the repository, skip the download.
-3. Double-click `bot\t3\Build-Panel.cmd` in the extracted folder, or `t3\Build-Panel.cmd` in your clone. Wait for the checks and build to finish. The script prints the path to the new `dist` folder.
+2. For the **published 1.2.0 release**, download [bot-1.2.0-t3.zip](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.2.0/bot-1.2.0-t3.zip), check its hash against [SHA256SUMS.txt](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.2.0/SHA256SUMS.txt), and extract the entire archive. For **1.3** features, skip the download and use a local source tree that includes them.
+3. Double-click `bot\t3\Build-Panel.cmd` in the extracted folder, or `t3\Build-Panel.cmd` in your local source tree. Wait for the checks and build to finish. The script prints the path to the new `dist` folder.
 4. In T3 Code Desktop, press **Alt** and choose **View → Use Custom Frontend…**. Select the `dist` folder printed by the build script. Only load a build you trust. A custom frontend runs with the desktop app’s permissions.
 5. Open a regular project conversation and click **Bot** in the title bar. If the button is missing, check that the folder you selected contains `index.html`. The button is hidden in scratch chats and pop-out windows.
 
@@ -43,10 +43,22 @@ When the build succeeds, select `%USERPROFILE%\T3-Code-Bot-build-2\dist` in T3 C
 Choose **并排** (Split) and select **小岚** (Xiaolan, product designer) and **阿泽** (Aze, frontend developer). Each pane has its own model picker, populated from your current T3 environment.
 
 1. **Ask Xiaolan for a design.** “How should I size and space Chinese and English subtitles on a phone in landscape mode?” The first message creates a supervised T3 thread at the project root. Role threads use that root even when the main thread is working in a temporary Git worktree.
-2. **Give Aze the design you chose.** Copy the relevant part of Xiaolan’s reply into the other pane and ask, “How can we preview this while the slider moves and save the setting only when the user releases it?” The panes keep separate histories. To quote the **main thread’s latest completed reply**, use the quote button and edit the draft before sending.
+2. **Give Aze the design you chose.** In 1.2.0, copy the relevant part of Xiaolan’s reply into the other pane. In local builds of 1.3.0 and 1.3.1, select those lines and use **转交** (Hand off) to prepare a draft for Aze. Check the draft and ask, “How can we preview this while the slider moves and save the setting only when the user releases it?” The quote button is for the **main thread’s latest completed reply**.
 3. **Save a decision for next time.** Click **摘录为记忆** (Save as memory) under a reply, or open **记忆** (Memory) and add a note. For example, save “Chinese above English” under **本项目** (This project) for Xiaolan. Use **跨项目** (Across projects) for preferences that apply to the same role throughout this environment. A project note takes precedence over a shared note with the same key.
 
 If a request needs approval, click **在 T3 打开** (Open original thread) to handle it in T3. To interrupt a running turn, click **停止当前回合** (Stop current turn) in that pane. Closing the panel leaves running tasks active.
+
+### 1.3.0 · Hand off a reply or ask for a review
+
+- **Choose what to share.** Under a reply, open **…** to invite 北辰 (Beichen) to review a design or report findings to 项目管家 (the project coordinator). Only the excerpts you select and the instructions you add move between roles. Preparing or cancelling a draft makes no model call. Reviews require enforced read-only access by default. If the host cannot guarantee it, the panel blocks sending and keeps the draft.
+- **Ask one person.** Open **点名提问** (Ask a role) and select the recipient. Typing `@北辰` in prose, a quote, or code never calls that role. Check the provider instance, model, and text before sending. Supervised threads can still request tool actions.
+- **Track follow-up work.** Choose **创建任务** (Create task) to prepare an editable local proposal. The optional [task bridge](docs/COLLABORATION.md#board) connects the read-only board to the current project only. You can separately confirm registration of a to-do without starting work. The board shows task status, execution attempts, and acceptance evidence separately. Marking an in-app reminder as read leaves the original question or approval open in T3. Chat and handoffs work without the bridge.
+
+To connect, use the matching local CLI and run `bot board serve --binding ... --root ... --home ...`. Supply the binding value shown under **任务看板 → 连接任务库**, the project root, and an existing version 4 task data directory outside the project. Enter the temporary code in the same project’s panel. Connecting does not migrate roles or tasks.
+
+### 1.3.1 · Discuss a decision with several roles
+
+For a single question, use **会议室 → 定向问答**. For a group, choose independent reviews or a roundtable. Check participants, shared excerpts, rounds, and the call limit. Confirm each step in supervised mode only if you accept its permissions. A coordinator summary uses one extra call to list points of agreement, objections, missing evidence, members who haven’t replied, and decisions for you. You can edit the conclusion into a task proposal. See the [meeting and stop instructions in Chinese](docs/COLLABORATION.md#meeting).
 
 <details>
 <summary>Explore the other three layouts</summary>
@@ -67,7 +79,7 @@ If a request needs approval, click **在 T3 打开** (Open original thread) to h
 
 ### What gets sent and stored
 
-- **Before sending**, click the brain icon to inspect the role instructions and recalled memories. Role instructions accompany each message. You can turn off memory for the conversation. If switching provider instances prompts you to start a new chat, that chat starts with memory off and leaves the previous history and draft behind.
+- **Before sending**, click the brain icon to inspect the role instructions and recalled memories. Regular role messages include role instructions. The first message in a handoff sends only the text in the composer. You can turn off memory for the conversation. If switching provider instances prompts you to start a new chat, that chat starts with memory off and leaves the previous history and draft behind.
 - **After sending**, T3 retains the thread history. Forgetting a memory leaves earlier messages intact. Keep passwords, API keys, and other secrets out of role profiles.
 - **When moving between clients**, export important profiles and memories first. Local panel data and legacy CLI Markdown files stay separate by default. You can [connect both interfaces to a local archive](docs/ARCHIVE.md). Starting the migration makes the old panel data read-only across that environment. Connect each project separately. See [Local data and permissions](SECURITY.md).
 

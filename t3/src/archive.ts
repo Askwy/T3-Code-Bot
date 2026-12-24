@@ -58,7 +58,11 @@ export async function exchange<T>(scope: VaultScope, code: string, message: obje
     result = await unseal(key, "reply:" + requestId, new Uint8Array(await response.arrayBuffer()));
   } catch { throw Error(offline); }
   if (!result || typeof result !== "object") throw Error(offline);
-  if ("error" in result) throw Error(typeof result.error === "string" ? result.error : offline);
+  if ("error" in result) {
+    const error=Error(typeof result.error === "string" ? result.error : offline);
+    if ("code" in result && result.code==="REJECTED") throw Object.assign(error,{code:"REJECTED"});
+    throw error;
+  }
   return result as T;
 }
 

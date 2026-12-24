@@ -15,10 +15,25 @@ const script = 'scripts/Build-Release.ps1'
 const { version } = JSON.parse(readFileSync(path.join(root, 'package.json')))
 const sourceName = 'bot-' + version + '.zip'
 const desktopName = 'bot-' + version + '-win-x64.zip'
+const panelName = 'bot-' + version + '-t3.zip'
+const collaboration = [
+  'HandoffDialog.tsx', 'handoff.ts', 'handoff.css', 'handoff.test.ts', 'handoff.browser.test.tsx',
+  'Board.tsx', 'boardState.ts', 'boardBridge.ts', 'board.css', 'board.test.ts', 'Board.browser.test.tsx',
+  'collaboration.ts', 'collaboration.test.ts', 'collaboration.css', 'Collaboration.browser.test.tsx',
+].map(name => 't3/src/' + name)
+const meetings = [
+  'Meeting.tsx', 'meeting.css', 'meetingState.ts', 'meeting.test.ts', 'Meeting.browser.test.tsx',
+  'discussion.ts', 'discussion.test.ts',
+].map(name => 't3/src/' + name)
+const localOnly = [
+  'docs/DEVELOPMENT-PLAN.md', 'docs/DEVELOPMENT-PLAN-INTEGRATED.md', 'docs/个人笔记.md',
+  'docs/dynamic-dev/review.md', 't3/src/Notes.tsx', 't3/src/settings.private.ts',
+  't3/src/meeting.local.css', 't3/session.log', 't3/.env', 'src/settings.json',
+]
 const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 const powershell = ['-NoLogo', '-NoProfile', '-NonInteractive']
 const unavailable = process.platform !== 'win32' &&
-  spawnSync('pwsh', [...powershell, '-Command', 'exit 0']).error?.code === 'ENOENT'
+  spawnSync('pwsh', [...powershell, '-Command', 'exit 0'], { timeout: 10000 }).error?.code === 'ENOENT'
 
 function temporary(t) {
   const base = realpathSync.native(tmpdir())
@@ -64,6 +79,14 @@ function verifySums(dir, names) {
     names.map(name => sha(path.join(dir, name)) + '  ' + name))
 }
 
+function verifyCollaboration(from, unpacked) {
+  for (const name of ['package.json', 'src/bot.mjs', 't3/Build-Frontend.ps1', 'docs/COLLABORATION.md',
+    'docs/dynamic-dev/ROLES.md', 'docs/dynamic-dev/TASKS.md', ...collaboration, ...meetings]) {
+    assert.equal(sha(path.join(unpacked, name)), sha(path.join(from, name)), name)
+  }
+  for (const name of localOnly) assert.equal(existsSync(path.join(unpacked, name)), false, name)
+}
+
 test('源码包可独立重建，源码时间戳及清单外的隐私文件不会改变成品', { skip: unavailable }, t => {
   const dir = temporary(t)
   const out = directory(dir, '输出 [demo] 1')
@@ -77,6 +100,7 @@ test('源码包可独立重建，源码时间戳及清单外的隐私文件不�
   assert.equal(readFileSync(existing, 'utf8'), 'do not replace')
 
   const unpacked = extract(path.join(out, sourceName), directory(dir, 'clean'))
+  verifyCollaboration(root, unpacked)
   for (const name of [script, '.gitattributes', '.gitignore', 'docs/BUILD.md', 'src/bot.mjs',
     'test/release-package.test.mjs', 'tests/queue.test.mjs', 'examples/host-fixture.json']) {
     assert.equal(sha(path.join(unpacked, name)), sha(path.join(root, name)))
@@ -88,20 +112,68 @@ test('源码包可独立重建，源码时间戳及清单外的隐私文件不�
   directory(unpacked, 'private')
   assert.match(shell(unpacked, ['-File', script, '-OutputDirectory', '.git'], {}, 1), /dedicated output/)
   assert.deepEqual(readdirSync(path.join(unpacked, '.git')), [])
-  for (const name of ['.env', '.git/config', 'private/other.mjs', 'state.sqlite', 'bot-preferences.sqlite',
+  for (const name of [...localOnly, '.env', '.git/config', 'private/other.mjs', 'state.sqlite', 'bot-preferences.sqlite',
     'examples/live.json', 'panel/local.html', 'docs/private.txt', 'src/.preview.mjs', 'test/temporary.mjs']) {
     writeFileSync(path.join(unpacked, name), 'do not distribute', { flag: 'wx' })
   }
   utimesSync(path.join(unpacked, 'README.md'), new Date(), new Date())
-  shell(unpacked, ['-File', script, '-OutputDirectory', second])
-  verifySums(second, [sourceName, 'bot-panel.html'])
+  shell(unpacked, ['-File', script, '-OutputDirectory', second, '-Panel'])
+  verifySums(second, [sourceName, 'bot-panel.html', panelName])
   assert.equal(sha(path.join(second, sourceName)), sha(path.join(out, sourceName)))
+  const panel = extract(path.join(second, panelName), directory(dir, 'panel'))
+  verifyCollaboration(unpacked, panel)
+  const cli = spawnSync(process.execPath, ['--permission', '--allow-fs-read=' + panel,
+    'src/bot.mjs', '--version', '--json'], { cwd: panel, windowsHide: true, timeout: 10000, encoding: 'utf8' })
+  assert.ifError(cli.error)
+  assert.equal(cli.status, 0, cli.stderr)
+  assert.deepEqual(JSON.parse(cli.stdout), { name: 'bot', version })
+  const diagnostic = shell(panel, ['-Command',
+    "$env:PATH = ''; & ./t3/Build-Frontend.ps1 -BuildDirectory $env:TEST_BUILD -Diagnose -Json"],
+    { TEST_BUILD: path.join(dir, 'build') })
+  assert.equal(JSON.parse(diagnostic).bot, version)
+  assert.equal(existsSync(path.join(dir, 'build')), false)
 
   const sentinel = path.join(unpacked, 'src', 'another.mjs')
   linkSync(path.join(unpacked, '.env'), sentinel)
   const blocked = directory(dir, 'blocked')
   assert.match(shell(unpacked, ['-File', script, '-OutputDirectory', blocked], {}, 1), /without links/)
   assert.deepEqual(readdirSync(blocked), [])
+})
+
+test('1.3.0 单人和 1.3.1 多人共用会议依赖，缺失时均不生成损坏的包', { skip: unavailable }, t => {
+  const dir = temporary(t)
+  const out = directory(dir, 'source')
+  shell(root, ['-File', script, '-OutputDirectory', out])
+  const clean = extract(path.join(out, sourceName), directory(dir, 'clean'))
+  const manifest = path.join(clean, 'package.json')
+  const pkg = JSON.parse(readFileSync(manifest))
+  for (const name of meetings) {
+    const file = path.join(clean, name)
+    if (existsSync(file)) unlinkSync(file)
+  }
+  writeFileSync(manifest, JSON.stringify({ ...pkg, version: '1.3.0' }))
+  const initial = directory(dir, 'initial')
+  assert.match(shell(clean, ['-File', script, '-OutputDirectory', initial, '-Panel'], {}, 1), /Meeting\.tsx/)
+  assert.deepEqual(readdirSync(initial), [])
+
+  writeFileSync(manifest, JSON.stringify({ ...pkg, version: '1.3.1' }))
+  const next = directory(dir, 'next')
+  const args = ['-File', script, '-OutputDirectory', next, '-Panel']
+  for (const name of meetings.slice(0, -1)) writeFileSync(path.join(clean, name), '/* fixture */')
+  assert.match(shell(clean, args, {}, 1), /discussion\.test\.ts/)
+  assert.deepEqual(readdirSync(next), [])
+  writeFileSync(path.join(clean, meetings.at(-1)), '/* fixture */')
+  shell(clean, args)
+  verifySums(next, ['bot-1.3.1.zip', 'bot-panel.html', 'bot-1.3.1-t3.zip'])
+  for (const name of ['bot-1.3.1.zip', 'bot-1.3.1-t3.zip']) {
+    verifyCollaboration(clean, extract(path.join(next, name), directory(dir, 'check-' + name)))
+  }
+
+  const mismatched = directory(dir, 'mismatched')
+  writeFileSync(path.join(clean, 'src/bot.mjs'), 'console.log("bot 0.0.0")')
+  assert.match(shell(clean, ['-File', script, '-OutputDirectory', mismatched, '-Panel'], {}, 1),
+    /Packaged CLI version/)
+  assert.deepEqual(readdirSync(mismatched), [])
 })
 
 test('角色档案不能伪装成项目文档混入源码包', { skip: unavailable }, t => {
@@ -143,6 +215,7 @@ test('Windows 便携包只追加面板所需的六个文件和离线示例，编
   const clean = directory(dir, 'source')
   shell(root, ['-File', script, '-OutputDirectory', out])
   const unpacked = extract(path.join(out, sourceName), clean)
+  for (const name of localOnly) writeFileSync(path.join(unpacked, name), 'do not distribute', { flag: 'wx' })
   const desktop = directory(dir, 'desktop')
   const cache = path.join(dir, 'cache.nupkg')
   writeFileSync(cache, 'offline mock')
@@ -160,12 +233,14 @@ test('Windows 便携包只追加面板所需的六个文件和离线示例，编
     '[void][IO.Directory]::CreateDirectory($panel)',
     ...[...names, 'ignored.dll'].map(name => "[IO.File]::WriteAllText((Join-Path $panel '" + name + "'), 'mock')"),
   ].join('\n'))
-  shell(unpacked, ['-File', script, '-OutputDirectory', desktop, '-Windows', '-WebView2Package', cache],
+  shell(unpacked, ['-File', script, '-OutputDirectory', desktop, '-Windows', '-Panel', '-WebView2Package', cache],
     { TEST_DEST: desktop })
-  verifySums(desktop, [sourceName, 'bot-panel.html', desktopName])
+  verifySums(desktop, [sourceName, 'bot-panel.html', desktopName, panelName])
   const app = extract(path.join(desktop, desktopName), directory(dir, 'app'))
+  verifyCollaboration(unpacked, app)
+  verifyCollaboration(app, extract(path.join(desktop, panelName), directory(dir, 'panel')))
   assert.deepEqual(readdirSync(path.join(app, 'panel')).sort(), [...names, 'DynamicDevPanel.cs', 'view.html'].sort())
   assert.equal(sha(path.join(app, 'bot-panel.html')), sha(path.join(desktop, 'bot-panel.html')))
   assert.equal(existsSync(path.join(app, 'dynamic-dev')), false)
-  assert.deepEqual(readdirSync(desktop).sort(), [desktopName, sourceName, 'SHA256SUMS.txt', 'bot-panel.html'].sort())
+  assert.deepEqual(readdirSync(desktop).sort(), [desktopName, panelName, sourceName, 'SHA256SUMS.txt', 'bot-panel.html'].sort())
 })

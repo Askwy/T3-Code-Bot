@@ -259,7 +259,7 @@ const unconfirmed = "尚未核实发送结果，请先在 T3 原生对话中查�
 
 // A send may originate from a handler awaiting a role-memory read. Recheck the
 // live host, not just the React snapshot captured when typing began.
-function verified(scope: BotThreadScope) {
+export function verified(scope: BotThreadScope) {
   const { environment, project, main } = refs(scope);
   const mismatch = scopeError(scope,
     appAtomRegistry.get(environmentProjects.projectAtom(project)),
