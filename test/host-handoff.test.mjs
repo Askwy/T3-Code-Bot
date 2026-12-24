@@ -41,7 +41,7 @@ test('A06 · 忙碌期间可计划同一实例换模，下一回合核实，选�
   assert.match(plan.reason, /下一回合/)
   assert.deepEqual(plan.modelSelection, next)
   assert.equal(checkHandoff(plan, status, thread(current)).state, 'unchanged')
-  assert.equal(checkHandoff(plan, status, thread(next)).state, 'confirmed')
+  assert.equal(checkHandoff(plan, status, { ...thread(next), status: 'idle', activeRunId: null }).state, 'confirmed')
   assert.equal(checkHandoff(plan, status, thread(selection('alpha', 'b', { strict: 'false', effort: 'deep' }))).state, 'superseded')
   const paramsOnly = planHandoff(status, current, selection('alpha', 'a', { effort: 'deep' }), policy())
   assert.equal(paramsOnly.state, 'ready')
@@ -72,6 +72,8 @@ test('跨实例计划遇到矛盾的宿主状态时，优先保留当前线程',
   for (const observed of [
     { status: 'running' }, { status: 'unknown' }, { activeRunId: 'working' },
     { pendingRequestCount: 1 }, { hasPendingChildRuns: true }, { busy: true },
+    { pendingBackgroundTasks: [{ taskId: 'a' }] }, { blockedOnThreadWait: true }, { waitTimedOut: true },
+    { pendingQuestionRequestIds: ['b'] }, { workState: 'waiting_for_children' }, { workState: 'working' },
   ]) {
     const plan = planHandoff(request(), { ...thread(current), ...observed }, other, policy())
     assert.equal(plan.state, 'wait')
@@ -81,12 +83,56 @@ test('跨实例计划遇到矛盾的宿主状态时，优先保留当前线程',
   assert.equal(planHandoff(request(), idle, other, policy()).state, 'ready')
 })
 
+test('旧版计划不含原回合标记时不能在活动回合中直接确认，空闲后可核实', () => {
+  const status = request()
+  const old = planHandoff(status, thread(current), next, { ...policy(), busy: true })
+  assert.equal(old.priorRunBinding, undefined)
+  assert.equal(checkHandoff(old, status, thread(next)).state, 'stale')
+  const now = { ...thread(next), activeRunId: 'new-or-old', status: 'running' }
+  assert.equal(checkHandoff(old, status, now).code, 'NEXT_TURN_PENDING')
+  assert.equal(checkHandoff(old, status, { ...now, status: 'idle', activeRunId: null }).state, 'confirmed')
+})
+
+test('独立观察遇到超时、回合信息缺失或矛盾时不能认定新配置生效', () => {
+  const status = request()
+  const running = { ...thread(current), activeRunId: 'PRIVATE-old', status: 'running' }
+  const plan = planHandoff(status, running, next, { ...policy(), busy: true })
+  assert.equal(plan.state, 'ready')
+  assert.doesNotMatch(JSON.stringify(plan), /PRIVATE-old/)
+  for (const readback of [
+    { status: 'idle', activeRunId: null, waitTimedOut: true },
+    { status: 'idle', activeRunId: 'other' },
+    { status: 'running' },
+  ]) assert.equal(checkHandoff(plan, status, { ...thread(next), ...readback }).state, 'stale')
+  assert.equal(checkHandoff(plan, status, { ...running, modelSelection: next }).code, 'NEXT_TURN_PENDING')
+  assert.equal(checkHandoff(plan, status, { ...running, activeRunId: 'next', modelSelection: next }).state, 'confirmed')
+})
+
+test('独立交接不接受继承值冒充回读，敏感模型和选项不能出现在交接计划中', () => {
+  const status = request()
+  const allowed = planHandoff(status, thread(current), next, policy())
+  const inherited = { inheritedModel: next.model, inheritedProviderInstanceId: next.instanceId,
+    inheritedOptions: next.options }
+  const values = [inherited, selection('alpha', 'C:\\PRIVATE-model'),
+    selection('alpha', 'a', { mode: 'Authorization: PRIVATE-option' }),
+    ...['allowHistory', 'authorizationHeader', 'apiKeyValue', 'ACCESS_TOKEN_VALUE', 'clientSecretValue', 'session_id']
+      .map(key => selection('alpha', 'a', [{ id: key, value: 'PRIVATE-option' }]))]
+  for (const value of values) {
+    const blocked = planHandoff(status, thread(current), value, policy())
+    assert.equal(blocked.state, 'blocked')
+    assert.equal(planHandoff(status, thread(value), next, policy()).state, 'blocked')
+    assert.equal(checkHandoff(allowed, status, thread(value)).state, 'stale')
+    assert.doesNotMatch(JSON.stringify(blocked), /PRIVATE-/)
+  }
+})
+
 test('A08 · 历史和项目资料都须明确授权，摘要、未授权或继承伪造均不输出切换配置', () => {
   const status = request()
   for (const patch of [
     { access: { beta: 'summary' } }, { access: { beta: 'none' } }, { access: { beta: 'unknown' } },
     { access: null }, { access: Object.create({ beta: 'project' }) },
     { allowedInstances: [] }, { allowedInstances: ['alpha'] }, { allowedInstances: null },
+    { allowedInstances: ['beta'] }, { access: { alpha: 'none', beta: 'project' } },
     { allowHistory: false }, { allowHistory: undefined }, { allowHistory: 'true' },
     { environmentId: '' }, { environmentId: undefined },
   ]) {
@@ -96,6 +142,17 @@ test('A08 · 历史和项目资料都须明确授权，摘要、未授权或继�
     assert.equal(checkHandoff(plan, status, other).state, 'stale')
     assert.doesNotMatch(JSON.stringify(plan), /PRIVATE-/)
   }
+})
+
+test('读取器提供的伪造当前选型不能触发交接或配置确认', () => {
+  const status = request()
+  const snapshot = { threadId: 'main' }
+  let calls = 0
+  Object.defineProperty(snapshot, 'modelSelection', { get() { calls++; return next } })
+  const issued = planHandoff(status, thread(current), next, policy())
+  assert.equal(planHandoff(status, snapshot, other, policy()).state, 'blocked')
+  assert.equal(checkHandoff(issued, status, snapshot).state, 'stale')
+  assert.equal(calls, 0)
 })
 
 test('所有者变更、非活动状态、存在未结执行或无法核实版本时拒绝切换和确认', () => {

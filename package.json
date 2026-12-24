@@ -1,6 +1,6 @@
 {
   "name": "bot",
-  "version": "0.5.0",
+  "version": "1.0.0",
   "description": "用 T3 Code 编排多模型开发，通过 dynamic-dev 管理角色偏好、任务和验收",
   "type": "module",
   "private": true,
@@ -9,6 +9,7 @@
   "scripts": {
     "demo": "node src/bot.mjs demo",
     "doctor": "node src/bot.mjs doctor",
+    "soak": "node scripts/soak.mjs",
     "demo:use": "node src/bot.mjs use review kite/glide-1 --from demo",
     "demo:role": "node src/bot.mjs role demo",
     "test:role": "node --disable-warning=ExperimentalWarning --test \"test/role*.test.mjs\"",

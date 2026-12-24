@@ -138,6 +138,7 @@ export type SwitchPlan = {
   state: 'ready' | 'unchanged' | 'wait'; timing: 'none' | 'after_idle' | 'next_turn'; code: string; reason: string
   requestId: string; revision: number; artifact: string; environmentId: string; threadId: string
   current: ModelRef; target: ModelRef; binding: string; hostBinding: string
+  priorRunBinding?: string
   resume: { source: 'request.status'; hasCheckpoint: boolean; doneCount: number; pendingCount: number }
 }
 export type SwitchCheck = { state: 'confirmed' | 'unchanged' | 'superseded' | 'stale'; code: string; reason: string }

@@ -112,7 +112,8 @@ export async function executeWithHost(db, ctx, policy, envelope, tools) {
   if (db.isTransaction !== false) fail('HOST_TRANSACTION', '不能在事务内执行宿主动作。')
 
   // Snapshot the local identity and grant across the asynchronous boundary.
-  const context = { owner: ctx.owner, root: ctx.root, project: ctx.project, userId: ctx.userId }
+  const context = { owner: ctx.owner, root: ctx.root, project: ctx.project, userId: ctx.userId,
+    preferenceHome: own(ctx, 'preferenceHome') }
   const approval = structuredClone(policy)
   const dispatchId = op === 'host.cancel' ? envelope.message.input?.dispatchId : envelope.message.operationId
   const ticket = runHost(db, context, approval, envelope)

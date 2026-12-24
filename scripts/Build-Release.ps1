@@ -110,7 +110,7 @@ if ($dest -eq [IO.Path]::GetPathRoot($dest) -or $dest -match '(^|[\\/])\.git([\\
     $relative -match '^(\.|src|test|tests|docs|examples|panel|scripts)(/|$)') {
     throw 'Choose a dedicated output directory outside the source files.'
 }
-foreach ($name in 'CHANGELOG.md', 'SECURITY.md', 'KNOWN_ISSUES.md') {
+foreach ($name in 'CHANGELOG.md', 'SECURITY.md', 'KNOWN_ISSUES.md', 'LICENSE', 'scripts/soak.mjs', 'scripts/install.mjs') {
     if (Test-Path -LiteralPath (Join-Path $sourceRoot $name)) { $fixed += $name }
 }
 foreach ($folder in $patterns.Keys) {

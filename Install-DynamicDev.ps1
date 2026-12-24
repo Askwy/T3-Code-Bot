@@ -8,6 +8,9 @@ $base = [System.IO.Path]::GetFullPath($T3Directory)
 $toolDirectory = Join-Path $base 'dynamic-dev'
 $commandDirectory = Join-Path $base 'bin'
 $commandFile = Join-Path $commandDirectory 'dynamic-dev.cmd'
+if (Test-Path -LiteralPath (Join-Path $base 'bot\installation.json')) {
+    throw 'This installation is managed by bot. Use scripts/install.mjs status or rollback first.'
+}
 $nodePath = (Get-Command node.exe -CommandType Application).Source
 $signature = 'rem dynamic-dev local CLI'
 if (Test-Path -LiteralPath $commandFile) {
@@ -23,6 +26,7 @@ $files = @('docs/dynamic-dev/GUIDE.md', 'docs/dynamic-dev/WORKFLOW.md', 'docs/dy
            'docs/dynamic-dev/TASKS.md', 'docs/dynamic-dev/HOST.md', 'docs/dynamic-dev/ROLLBACK.md',
            'docs/dynamic-dev/PILOT.md', 'docs/dynamic-dev/DOCTOR.md', 'docs/dynamic-dev/MODELS.md',
            'docs/dynamic-dev/ROLES.md', 'src/role-contracts.d.ts',
+           'package.json', 'LICENSE', 'docs/dynamic-dev/INSTALL.md',
            'src/contracts.d.ts', 'src/task-contracts.d.ts', 'src/host-contracts.d.ts',
            'examples/demo.json', 'examples/structured.json', 'examples/incompatible.json', 'examples/host-fixture.json',
            'panel/view.html', 'panel/DynamicDevPanel.cs')
@@ -104,7 +108,11 @@ if (!(Test-Path -LiteralPath $panelExe)) {
 }
 
 $oldDataDirectory = $env:DYNAMIC_DEV_HOME
+$oldConsoleEncoding = [Console]::OutputEncoding
 try {
+    # A hidden PowerShell process may inherit the OEM code page. Node emits UTF-8.
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $OutputEncoding = [Console]::OutputEncoding
     $cli = Join-Path $release 'src/cli.mjs'
     # A file cannot serve as a data directory. The offline preview must not open SQLite.
     $env:DYNAMIC_DEV_HOME = Join-Path $release 'examples/demo.json'
@@ -181,6 +189,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'The dynamic-dev self-check failed.' }
 } finally {
     $env:DYNAMIC_DEV_HOME = $oldDataDirectory
+    [Console]::OutputEncoding = $oldConsoleEncoding
 }
 
 [void][System.IO.Directory]::CreateDirectory($commandDirectory)

@@ -2,9 +2,13 @@
 
 在 T3 Code 里用同一个入口管理开发项目，或点名一个有长期记忆的角色。T3 负责对话和实际执行，dynamic-dev 管理项目写入、进度和验收。切换模型时可以带上原来的人设与记忆。
 
-## 0.5.0 快速开始
+## 1.0.0 本机版本
 
-首次使用前请阅读[已知问题](KNOWN_ISSUES.md)，特别是主控换模确认与回调偏好传递的限制。
+首次安装请看[安装与安全回退](docs/dynamic-dev/INSTALL.md)。安装后可以从 PowerShell 直接输入 `bot --version` 和 `bot doctor --installed`。安装程序不会为你选择模型，不会上传代码或修改 T3 的默认设置。
+
+本地版本增加正式入口和双库切换保护，修复首次发布时的换模确认时机和回调偏好问题。参见[本地验收记录](docs/V1.md)与[已知限制](KNOWN_ISSUES.md)。
+
+## 快速开始
 
 Windows x64 下使用 PowerShell 7 和 Node.js 24.2 或更高版本。解压后在 `bot` 目录运行。无需安装 npm 包，下面的示例不调用模型、不读写个人档案。
 
@@ -31,7 +35,7 @@ Windows x64 下使用 PowerShell 7 和 Node.js 24.2 或更高版本。解压后�
 
 独立终端会返回模型预览或对话参考资料。实际自然语言回复由当前 T3 主控生成。要在其他工程使用，按[主控接入约定](docs/dynamic-dev/ROLES.md#t3-主控接入)配置可信入口和真实项目目录。项目中的文件和角色记忆都不能授予执行权限。
 
-[离线诊断](docs/dynamic-dev/DOCTOR.md) · [构建与校验](docs/BUILD.md) · [本版验收范围](docs/P5.md) · [版本记录](CHANGELOG.md) · [本地数据说明](SECURITY.md)
+[离线诊断](docs/dynamic-dev/DOCTOR.md) · [构建与校验](docs/BUILD.md) · [持续运行检查](docs/SOAK.md) · [版本记录](CHANGELOG.md) · [本地数据说明](SECURITY.md)
 
 ## 0.4.0 本地试点
 

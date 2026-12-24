@@ -100,6 +100,57 @@ test('A06/A07 · 同实例参数调整下一回合生效，跨实例等待，旧
   assert.equal(plan().state, 'ready')
 })
 
+test('A06 · 原回合内配置虽已改变，仍须等原回合结束或下一回合读回', () => {
+  const f = fixture()
+  Object.assign(f.host.thread, { status: 'running', activeRunId: 'PRIVATE-original' })
+  const issued = f.plan(next)
+  assert.equal(issued.state, 'ready')
+  assert.doesNotMatch(JSON.stringify(issued), /PRIVATE-/)
+  f.select(next)
+  const early = f.verify(issued)
+  assert.equal(early.state, 'unchanged')
+  assert.equal(early.code, 'NEXT_TURN_PENDING')
+  assert.match(early.reason, /原回合/)
+  assert.match(issued.priorRunBinding, /^[a-f0-9]{64}$/)
+  const altered = structuredClone(issued)
+  delete altered.priorRunBinding
+  assert.equal(f.verify(altered).state, 'stale')
+  assert.equal(f.verify({ ...issued, priorRunBinding: 'a'.repeat(64) }).state, 'stale')
+  f.host.thread.activeRunId = 'PRIVATE-later'
+  assert.equal(f.verify(issued).state, 'confirmed')
+  Object.assign(f.host.thread, { status: 'idle', activeRunId: null })
+  assert.equal(f.verify(issued).state, 'confirmed')
+  const fromIdle = f.plan(current)
+  f.select(current)
+  Object.assign(f.host.thread, { status: 'running', activeRunId: 'PRIVATE-later' })
+  assert.equal(f.verify(fromIdle).state, 'confirmed')
+})
+
+test('核对当前、目标、批准清单及读回中的敏感标识和选型，不把名单当作授权字段白名单', () => {
+  const marker = 'PRIVATE-option'
+  for (const key of ['userToken', 'sessionId', 'vendor_api_key', 'authorizationHeader', 'allowSwitch', 'approvalMode', '运行权限']) {
+    for (const where of ['current', 'target', 'approval', 'verify']) {
+      const f = fixture()
+      const original = f.plan()
+      const ref = { ...(where === 'current' ? current : other), options: { [key]: marker } }
+      const provider = f.host.capabilities.providers[where === 'current' ? 0 : 1]
+      provider.models[0].options.push({ id: key, values: [marker] })
+      if (where === 'current' || where === 'verify') f.select(ref)
+      if (where === 'verify') {
+        assert.equal(f.verify(original).state, 'stale')
+      } else {
+        if (where === 'target' || where === 'approval') f.policy.approvedModels.push(ref)
+        blocked(f.plan(where === 'target' ? ref : other))
+      }
+    }
+  }
+  const f = fixture()
+  const valid = { ...next, options: { max_tokens: '1024' } }
+  f.policy.approvedModels.push(valid)
+  f.host.capabilities.providers[0].models[0].options.push({ id: 'max_tokens', values: ['1024'] })
+  assert.equal(f.plan(valid).state, 'ready')
+})
+
 test('A08 · 任一资料范围、凭据、线程、目录或授权漂移会使读回失效', () => {
   const changes = [
     ({ policy }) => { policy.allowSwitch = false },
@@ -161,6 +212,8 @@ test('宿主元数据矛盾、待处理批准、未结后台任务或非顶层�
     { status: 'unknown' }, { activeRunId: undefined }, { pendingRequestCount: undefined },
     { pendingRequestCount: 1 }, { pendingApproval: { token: 'PRIVATE-permission' } },
     { pendingBackgroundTasks: [{ taskId: 'PRIVATE-task' }] }, { pendingQuestionRequestIds: ['ask'] },
+    { waitTimedOut: true }, { waitTimedOut: 'false' }, { workState: 'working' },
+    { workState: 'waiting_for_children' }, { workState: 'future' }, { busy: true },
     { hasPendingChildRuns: true }, { blockedOnThreadWait: true }, { hasPendingQuestion: true },
     { projectId: 'elsewhere' }, { threadId: 'elsewhere' }, { parentThreadId: 'p' },
     { parentThreadId: undefined }, { relationshipToParent: 'fork' }, { readOnly: true },
@@ -226,6 +279,18 @@ test('目录和模型选项类型错误时输出静态拒绝说明，不包含�
   const observed = verify(ready)
   assert.equal(observed.state, 'stale')
   assert.doesNotMatch(JSON.stringify(observed), /PRIVATE-/)
+})
+
+test('选型内部字段不应触发读取器，权限与线程是静态结构化输入', () => {
+  const f = fixture()
+  const plan = f.plan()
+  let calls = 0
+  Object.defineProperty(f.host.selection.modelSelection, 'model', {
+    get() { calls++; return current.model },
+  })
+  blocked(f.plan())
+  assert.equal(f.verify(plan).state, 'stale')
+  assert.equal(calls, 0)
 })
 
 test('不调用宿主快照上的读取器，也不把额外原始字段复制给目标', () => {

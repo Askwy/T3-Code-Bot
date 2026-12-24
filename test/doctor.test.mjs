@@ -76,6 +76,7 @@ function fixture(t) {
 function packageCopy(dir) {
   const root = path.join(dir, 'PRIVATE-copy')
   mkdirSync(root)
+  copyFileSync(path.join(source, 'package.json'), path.join(root, 'package.json'))
   for (const name of ['src', 'examples', 'panel']) {
     mkdirSync(path.join(root, name))
     const files = name === 'src' ? readdirSync(path.join(source, name)).filter(f => f.endsWith('.mjs'))
@@ -109,6 +110,16 @@ test('doctor 能发现延迟加载的宿主核心模块丢失', t => {
   const result = invoke(['--json'], { status: 2, root })
   assert.equal(result.items.package.status, 'error')
   assert.equal(result.items.preview.status, 'ok')
+})
+
+test('doctor 检查发行清单、部署模块，不执行升级代码', t => {
+  const { invoke, dir } = fixture(t)
+  const root = packageCopy(dir)
+  unlinkSync(path.join(root, 'package.json'))
+  assert.equal(invoke(['--json'], { status: 2, root }).items.package.status, 'error')
+  copyFileSync(path.join(source, 'package.json'), path.join(root, 'package.json'))
+  unlinkSync(path.join(root, 'src', 'deployment.mjs'))
+  assert.equal(invoke(['--json'], { status: 2, root }).items.package.status, 'error')
 })
 
 test('doctor 不执行 PATH 或显式指定的 T3，不把发现入口显示为已登录', t => {
@@ -160,6 +171,9 @@ test('doctor 只在明确传入时检查 v4 任务库，不生成旁文件，不
   const verify = () => {
     const before = snapshot(home)
     assert.equal(invoke(['--json', '--home', home]).items.taskHome.status, 'ok')
+    const vars = { BOT_INSTALL_HOME: home }
+    assert.equal(invoke(['--json'], { vars }).items.taskHome, undefined)
+    assert.equal(invoke(['--installed', '--json'], { vars }).items.taskHome.status, 'ok')
     assert.deepEqual(snapshot(home), before)
   }
   verify()
@@ -169,6 +183,29 @@ test('doctor 只在明确传入时检查 v4 任务库，不生成旁文件，不
     assert.ok(existsSync(path.join(home, 'state.sqlite-wal')))
     verify()
   } finally { db.close() }
+})
+
+test('doctor 仅接受安装器提供的绝对目录，缺失、不安全和旧库均不创建或迁移', async t => {
+  const { home, dir, invoke } = fixture(t)
+  const reject = vars => {
+    const bad = invoke(['--installed', '--json'], { status: 2, vars })
+    assert.equal(bad.items.taskHome.status, 'error')
+  }
+  reject({})
+  reject({ BOT_INSTALL_HOME: home })
+  assert.equal(existsSync(home), false)
+  await prepareTaskHome(home, { install: installTaskSchema })
+  const before = snapshot(home)
+  reject({ BOT_INSTALL_HOME: path.relative(dir, home), DYNAMIC_DEV_HOME: home })
+  reject({ BOT_INSTALL_HOME: ' ' + home })
+  reject({ BOT_INSTALL_HOME: '' })
+  if (process.platform === 'win32') reject({ BOT_INSTALL_HOME: home.slice(2) })
+  assert.deepEqual(snapshot(home), before)
+  const old = path.join(dir, 'PRIVATE-legacy')
+  openStore(old).close()
+  const legacy = snapshot(old)
+  reject({ BOT_INSTALL_HOME: old })
+  assert.deepEqual(snapshot(old), legacy)
 })
 
 test('doctor 拒绝缺失、错误或旧库，既不创建目录也不迁移数据库', t => {
@@ -211,6 +248,7 @@ test('doctor 不信任版本号，拒绝结构不完整和含异常日志的版�
 test('doctor 拒绝重复选项、空目录和多余参数，不回显无效输入', t => {
   const { invoke } = fixture(t)
   for (const args of [['--home'], ['--home', ' '], ['--home', 'PRIVATE-a', '--home', 'PRIVATE-b'],
+    ['--installed', '--home', 'PRIVATE-a'], ['--home=PRIVATE-a', '--installed'], ['--installed', '--installed'],
     ['--json'], ['--PRIVATE-secret'], ['PRIVATE-value']]) {
     const bad = invoke(['--json', ...args], { status: 2, usage: true })
     assert.equal(bad.error, 'INVALID_ARGUMENT')

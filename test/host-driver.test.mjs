@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync, realpathSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { executeWithHost } from '../src/host-driver.mjs'
@@ -8,12 +10,14 @@ import { identify } from '../src/projects.mjs'
 import { openStore, write } from '../src/store.mjs'
 import { installTaskSchema } from '../src/task-store.mjs'
 import { runTask } from '../src/tasks.mjs'
+import { loadPreferences } from '../src/preferences.mjs'
+import { writePreference } from '../src/preference-store.mjs'
 
-const root = realpathSync.native(fileURLToPath(new URL('../', import.meta.url)))
+const source = realpathSync.native(fileURLToPath(new URL('../', import.meta.url)))
 const example = JSON.parse(readFileSync(new URL('../examples/host-fixture.json', import.meta.url), 'utf8'))
 const hidden = 'PRIVATE-driver-payload'
 
-function fixture(t, route = 'delegate') {
+function fixture(t, route = 'delegate', root = source) {
   const db = openStore(':memory:')
   t.after(() => { if (db.isOpen) db.close() })
   write(db, () => {
@@ -47,7 +51,7 @@ function fixture(t, route = 'delegate') {
   const execute = (req, tools) => executeWithHost(db, ctx, policy, req, tools)
   const checkpoint = () => task(message('request.checkpoint', 'progress',
     { done: ['已经准备'], pending: ['下一步'], locations: [], next: '读取宿主' }))
-  return { db, policy, snapshot, destination, status, message, dispatch, ack, final, execute, checkpoint,
+  return { db, ctx, policy, snapshot, destination, status, message, dispatch, ack, final, execute, checkpoint,
     recover: () => recoverHost(db, ctx, requestId),
     record: envelope => runHost(db, ctx, policy, envelope) }
 }
@@ -304,6 +308,97 @@ test('取消丢回执时只核实停止情况，不释放任务、不重复停�
   assert.equal(result.receipt, null)
   assert.equal(f.status().attempts[0].state, 'running')
   assert.equal((await f.execute(request, { task_cancel: () => assert.fail('重复停止') })).invoked, false)
+  redacted(f, result)
+})
+
+test('单步派工必须保留指定偏好，改选、清空或目录丢失后重试不改动首次尝试', async t => {
+  const parent = realpathSync.native(tmpdir())
+  const dir = mkdtempSync(path.join(parent, 'bot-driver-local-'))
+  const info = lstatSync(dir, { bigint: true })
+  const original = process.env.T3CODE_THREAD_ID
+  t.after(() => {
+    if (original === undefined) delete process.env.T3CODE_THREAD_ID
+    else process.env.T3CODE_THREAD_ID = original
+    const entry = lstatSync(dir, { bigint: true })
+    assert.equal(realpathSync.native(dir), dir)
+    assert.equal(path.dirname(dir), parent)
+    assert.ok(entry.isDirectory() && entry.dev === info.dev && entry.ino === info.ino)
+    rmSync(dir, { recursive: true, maxRetries: 3 })
+  })
+  const home = path.join(dir, '偏好')
+  const root = path.join(dir, '工程')
+  mkdirSync(home)
+  mkdirSync(path.join(root, 'examples'), { recursive: true })
+  writeFileSync(path.join(root, 'examples/host-fixture.json'), '{}')
+  const f = fixture(t, 'delegate', root)
+  process.env.T3CODE_THREAD_ID = f.ctx.owner
+  delete f.snapshot.prompt
+  f.ctx.preferenceHome = home
+  let calls = 0
+  let chosen
+  const tools = { delegate_task(args) {
+    calls++
+    chosen = args.target
+    return f.ack
+  } }
+  await assert.rejects(f.execute(f.dispatch, tools), { code: 'PREFERENCE_NOT_FOUND' })
+  const { context } = loadPreferences(home, root, f.policy.environmentId)
+  const set = (rule, expectedRevision) => writePreference(home, context, {
+    scope: 'thread', role: 'review', rule, expectedRevision,
+  })
+  set(f.snapshot.selected, 0)
+  const approved = f.policy.approvedModels
+  f.policy.approvedModels = approved.slice(0, 1)
+  await assert.rejects(f.execute(f.dispatch, tools), { code: 'MODEL_NOT_APPROVED' })
+  f.policy.approvedModels = approved
+  assert.equal(calls, 0)
+  assert.deepEqual(f.status().attempts, [])
+  const result = await f.execute(f.dispatch, tools)
+  assert.equal(result.receipt.attemptState, 'running')
+  assert.deepEqual(chosen, { providerInstanceId: f.snapshot.selected.instanceId,
+    model: f.snapshot.selected.model, options: f.snapshot.selected.options })
+  set(f.snapshot.thread.modelSelection, 1)
+  assert.equal((await f.execute(f.dispatch, tools)).invoked, false)
+  set(null, 2)
+  assert.equal((await f.execute(f.dispatch, tools)).invoked, false)
+  f.ctx.preferenceHome = path.join(dir, '不存在')
+  assert.equal((await f.execute(f.dispatch, tools)).invoked, false)
+  assert.deepEqual(f.recover().attempts.map(a => a.requested), [f.snapshot.selected])
+  assert.equal(calls, 1)
+  redacted(f, result)
+})
+
+test('换模回调超时时不发第二次配置，不用首次写入响应证明成功，手工改选后保留新值', async t => {
+  const f = fixture(t)
+  f.checkpoint()
+  f.policy.allowHistory = f.policy.allowSwitch = true
+  const destination = { ...structuredClone(f.destination), capabilities: structuredClone(f.snapshot.capabilities) }
+  Object.assign(destination.thread, { status: 'idle', activeRunId: null })
+  const target = f.snapshot.selected
+  const request = { destination, message: f.message('host.switch', 'plan', { target }) }
+  let calls = 0
+  const tools = { async t3_thread_configure() {
+    calls++
+    throw Object.assign(new Error(hidden), { code: 'ETIMEDOUT' })
+  } }
+  const result = await f.execute(request, tools)
+  assert.equal(result.issue, 'HOST_CALLBACK_FAILED')
+  assert.equal(result.next, 'verify')
+  assert.equal(result.receipt, null)
+  assert.equal(f.status().pendingSwitch.planId, 'plan')
+  assert.equal((await f.execute(request, tools)).invoked, false)
+  await assert.rejects(f.execute({ ...request, message: f.message('host.switch', 'again', { target }) }, tools),
+    { code: 'SWITCH_PENDING' })
+  const latest = structuredClone(destination)
+  latest.capabilities.providers[1].models.push({ id: 'manual', options: [] })
+  Object.assign(latest.thread, { providerInstanceId: target.instanceId, model: 'manual' })
+  latest.selection.modelSelection = { ...target, model: 'manual' }
+  const verified = f.record({ destination: latest, message: f.message('host.verify', 'read', { planId: 'plan' }) })
+  assert.equal(verified.check.state, 'superseded')
+  assert.equal(verified.action, null)
+  assert.equal(f.status().pendingSwitch.planId, 'plan')
+  assert.equal(f.recover().handoff.state, 'superseded')
+  assert.equal(calls, 1)
   redacted(f, result)
 })
 

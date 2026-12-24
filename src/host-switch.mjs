@@ -3,6 +3,7 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isProxy } from 'node:util/types'
 import { normalizeCatalog, normalizeSelection } from './catalog.mjs'
+import { safeSelection } from './model-fields.mjs'
 import { capabilityIssue } from './policy.mjs'
 import { planHandoff, checkHandoff } from './host-handoff.mjs'
 
@@ -34,7 +35,8 @@ function directory(value) {
 function explicit(raw) {
   if (!object(raw) || !id(raw.instanceId) || !id(raw.model) ||
       Object.keys(raw).some(k => !['instanceId', 'model', 'options'].includes(k))) return null
-  return normalizeSelection(raw)
+  const ref = normalizeSelection(raw)
+  return safeSelection(ref) ? ref : null
 }
 
 function available(catalog, ref, runtimeMode) {
@@ -101,15 +103,20 @@ function inspect(status, p, host, target) {
   }
   const busy = working.has(t.status)
   if ((!busy && !idle.has(t.status)) || (busy ? !id(t.activeRunId) : t.activeRunId !== null) ||
+      (t.busy != null && t.busy !== busy) ||
+      (t.workState != null && t.workState !== (busy ? 'working' : 'result_available')) ||
+      (cfg.activeRunId !== undefined && cfg.activeRunId !== t.activeRunId) ||
       t.pendingRequestCount !== 0 || !empty(t.pendingBackgroundTasks) || !empty(t.pendingQuestionRequestIds) ||
-      t.pendingApproval != null || [t.hasPendingChildRuns, t.hasPendingQuestion, t.blockedOnThreadWait]
+      t.pendingApproval != null || [t.hasPendingChildRuns, t.hasPendingQuestion, t.blockedOnThreadWait, t.waitTimedOut]
         .some(v => v != null && v !== false)) {
     return blocked('THREAD_UNSETTLED', '线程有待处理请求、后台工作或状态无法核实。')
   }
   // An inherited default is not an observation of the selected thread.
-  const current = id(cfg.modelSelection?.model) ? normalizeSelection(cfg.modelSelection) : null
+  const current = object(cfg.modelSelection) && Object.hasOwn(cfg.modelSelection, 'model')
+    ? normalizeSelection(cfg.modelSelection) : null
   const approved = Array.from(p.approvedModels, explicit)
-  if (!current || !target || approved.some(ref => !ref) || !approved.some(ref => isDeepStrictEqual(ref, target)) ||
+  if (!current || !safeSelection(current) || !target || approved.some(ref => !ref) ||
+      !approved.some(ref => isDeepStrictEqual(ref, target)) ||
       (t.providerInstanceId !== undefined && t.providerInstanceId !== current.instanceId) ||
       (t.model !== undefined && t.model !== current.model)) {
     return blocked('MODEL_NOT_APPROVED', '目标选型及全部参数须明确获准，当前选型须与线程一致。')
@@ -133,7 +140,8 @@ export function prepareSwitch(status, policy, host, input) {
     const target = explicit(input.target)
     const verified = inspect(status, policy, host, target)
     if (verified.state) return verified
-    const plan = planHandoff(status, verified.current, target, {
+    const current = { ...verified.current, activeRunId: host.thread.activeRunId }
+    const plan = planHandoff(status, current, target, {
       environmentId: policy.environmentId, threadId: policy.threadId, busy: verified.busy,
       allowedInstances: policy.allowedInstances, access: policy.access, allowHistory: policy.allowHistory,
     })
@@ -149,7 +157,7 @@ export function verifySwitch(status, policy, host, plan) {
   try {
     const verified = inspect(status, policy, host, explicit(plan.target))
     if (verified.state || verified.bind(plan.binding) !== plan.hostBinding) return stale()
-    return checkHandoff(plan, status, host.selection)
+    return checkHandoff(plan, status, { ...host.selection, activeRunId: host.thread.activeRunId })
   } catch {
     return stale()
   }

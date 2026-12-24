@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 
 const help = `bot · 模型分工与开发协作
 
+  bot --version 或 bot -v                查看当前版本，支持 --json
   bot doctor                            只读检查本机环境
+  bot doctor --installed                核对正式安装的任务库
   bot role demo                         体验有长期记忆的独立角色
   bot role --help                       创建角色、查看、纠正或忘记记忆
   bot "@角色名" "问题"                   为当前 T3 主对话提取角色和相关记忆
@@ -29,6 +31,7 @@ const help = `bot · 模型分工与开发协作
   --json                                输出机器可读结果
   --help                                显示帮助
 
+安装版可用 --installed 代替 --home 查询 task list/status/check、panel 和 find。
 模型预览始终只读。use 仅在明确传入 --save 和 --prefs 时保存偏好。`
 
 const limit = 2 * 1024 * 1024
@@ -55,6 +58,59 @@ function readInput(file) {
   } finally {
     if (fd !== 0) closeSync(fd)
   }
+}
+
+function showVersion(args) {
+  const json = args.includes('--json')
+  let error = 'INVALID_ARGUMENT'
+  try {
+    if (args.length !== (json ? 2 : 1)) throw new Error()
+    error = 'VERSION_UNAVAILABLE'
+    const file = new URL('../package.json', import.meta.url)
+    const info = lstatSync(file)
+    if (!info.isFile() || info.nlink !== 1 || info.size > limit) throw new Error()
+    const { name, version } = readInput(file)
+    if (name !== 'bot' || typeof version !== 'string' || version.length > 128 ||
+        !/^\d+\.\d+\.\d+(?:-[\da-z-]+(?:\.[\da-z-]+)*)?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/iu.test(version)) {
+      throw new Error()
+    }
+    console.log(json ? JSON.stringify({ name, version }) : 'bot ' + version)
+  } catch {
+    const message = error === 'INVALID_ARGUMENT' ? '版本查询只接受 --json。' : '无法核对 bot 版本，请检查程序包。'
+    console.error(json ? JSON.stringify({ error, message }) : 'bot · ' + message)
+    process.exitCode = 2
+  }
+}
+
+// Resolve one explicit selector, only for read operations. Parse option
+// values before checking the subcommand so "--actor list -" cannot write.
+async function readInstalledArgs(args) {
+  const [cmd, ...rest] = args
+  let parsed
+  try {
+    parsed = parseArgs({ args: rest, strict: true, allowPositionals: true, tokens: true, options: {
+      installed: { type: 'boolean' }, home: { type: 'string' }, root: { type: 'string' },
+      actor: { type: 'string' }, snapshot: { type: 'string' }, cross: { type: 'boolean' },
+      demo: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    } })
+  } catch { /* Invalid arguments are reported without disclosing their values. */ }
+  const selectors = parsed?.tokens.filter(t => t.kind === 'option' && t.name === 'installed')
+  if (selectors?.length !== 1 || parsed.values.home !== undefined || parsed.values.demo ||
+      (cmd === 'task' && !['list', 'status', 'check'].includes(parsed.positionals[0])) ||
+      (cmd === 'panel' && parsed.positionals.length)) {
+    console.error(JSON.stringify({ error: 'INVALID_ARGUMENT', message: '正式库查询不能与 --home、示例或写入命令混用。' }))
+    process.exitCode = 2
+    return
+  }
+  const { installedHome } = await import('./doctor.mjs')
+  const home = installedHome()
+  if (!home) {
+    console.error(JSON.stringify({ error: 'INSTALL_HOME_REQUIRED', message: '请通过已安装的 bot 启动，或改用 --home 指定任务库。' }))
+    process.exitCode = 2
+    return
+  }
+  rest[selectors[0].index] = '--home=' + home
+  return [cmd, ...rest]
 }
 
 function readFlags(args) {
@@ -119,6 +175,14 @@ function formatModels(result) {
 }
 
 export async function runBot(args) {
+  const flag = args[0] === '--json' ? args[1] : args[0]
+  if (flag === '--version' || flag === '-v') return showVersion(args)
+  const installed = args.indexOf('--installed')
+  const end = args.indexOf('--')
+  if (['task', 'panel', 'find'].includes(args[0]) && installed > 0 && (end === -1 || installed < end)) {
+    args = await readInstalledArgs(args)
+    if (!args) return
+  }
   if (args[0] === 'role' || args[0]?.startsWith('@')) {
     const { runRoleCommand } = await import('./role-cli.mjs')
     return runRoleCommand(args[0] === 'role' ? args.slice(1) : ['chat', args[0].slice(1), ...args.slice(1)], readInput)

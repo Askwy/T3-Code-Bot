@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { isProxy } from 'node:util/types'
 import { normalizeSelection } from './catalog.mjs'
+import { safeSelection } from './model-fields.mjs'
 
 const settled = new Set(['succeeded', 'failed', 'stopped', 'not_sent'])
 const idle = new Set(['idle', 'completed', 'stopped', 'interrupted', 'cancelled', 'failed'])
-const privateOption = /^(?:apikey|clientsecret|password|secret|privatekey|authorization|credentials|cookie|(?:access|auth|refresh|bearer)?token|runtimemode|permission(?:s|mode)?|approvalpolicy|sandbox(?:mode)?)$/
 
 function object(x) {
-  return x != null && typeof x === 'object' && !Array.isArray(x) &&
-    [null, Object.prototype].includes(Object.getPrototypeOf(x))
+  return x != null && typeof x === 'object' && !isProxy(x) && !Array.isArray(x) &&
+    [null, Object.prototype].includes(Object.getPrototypeOf(x)) &&
+    Object.getOwnPropertyNames(x).every(k => Object.hasOwn(Object.getOwnPropertyDescriptor(x, k), 'value'))
 }
 
 function identifier(s) {
@@ -21,13 +23,11 @@ function selection(value) {
   try {
     const wrapped = Object.hasOwn(value, 'modelSelection')
     if (wrapped && ['instanceId', 'providerInstanceId', 'model', 'options'].some(k => Object.hasOwn(value, k))) return null
-    const ref = normalizeSelection(wrapped ? value.modelSelection : value)
-    if (!ref || !identifier(ref.instanceId) || !identifier(ref.model)) return null
-    for (const [key, option] of Object.entries(ref.options)) {
-      if (privateOption.test(key.replace(/[-._\s]/gu, '').toLowerCase()) ||
-          !identifier(key) || (typeof option === 'string' && !option.isWellFormed())) return null
-    }
-    return ref
+    const raw = wrapped ? value.modelSelection : value
+    // Inherited defaults describe the catalog, not this thread's selection.
+    if (!object(raw) || !Object.hasOwn(raw, 'model')) return null
+    const ref = normalizeSelection(raw)
+    return ref && safeSelection(ref) ? ref : null
   } catch {
     return null
   }
@@ -67,7 +67,17 @@ function taskIssue(status) {
 function confirmedIdle(policy, current) {
   return policy.busy === false && (current.status === undefined || idle.has(current.status)) &&
     current.activeRunId == null && (current.pendingRequestCount ?? 0) === 0 &&
-    !current.busy && !current.hasPendingChildRuns && !current.pendingApproval && !current.hasPendingQuestion
+    current.pendingApproval == null && (current.workState == null || current.workState === 'result_available') &&
+    [current.busy, current.hasPendingChildRuns, current.hasPendingQuestion, current.blockedOnThreadWait,
+      current.waitTimedOut].every(value => value == null || value === false) &&
+    [current.pendingBackgroundTasks, current.pendingQuestionRequestIds].every(value =>
+      value == null || (Array.isArray(value) && !value.length))
+}
+
+// Only retain a comparison key. Even a null run ID is useful evidence that
+// the host was idle when the configuration change was prepared.
+function runBinding(plan, runId) {
+  return createHash('sha256').update(JSON.stringify([plan.environmentId, plan.threadId, runId])).digest('hex')
 }
 
 // Keep raw paths, progress, goals, and conversation history in the local journal.
@@ -79,6 +89,7 @@ function binding(status, plan) {
     requestId, revision, artifact, goal, paths, criteria, risk, p && [p.done, p.pending, p.locations, p.next],
     plan.environmentId, plan.threadId, model(plan.current), model(plan.target), plan.state, plan.timing,
   ]
+  if (Object.hasOwn(plan, 'priorRunBinding')) data.push(plan.priorRunBinding)
   return createHash('sha256').update(JSON.stringify(data)).digest('hex')
 }
 
@@ -105,14 +116,18 @@ export function planHandoff(status, current, target, policy) {
         (ref.environmentId !== undefined && ref.environmentId !== policy.environmentId))) {
     return blocked('HOST_MISMATCH', '选型与当前环境或线程不一致。')
   }
-  if (!Array.isArray(policy.allowedInstances) || !policy.allowedInstances.includes(to.instanceId)) {
-    return blocked('INSTANCE_NOT_ALLOWED', '目标实例未获准参与此次交接。')
+  if (!Array.isArray(policy.allowedInstances) ||
+      ![from, to].every(ref => policy.allowedInstances.includes(ref.instanceId))) {
+    return blocked('INSTANCE_NOT_ALLOWED', '原实例和目标实例均须获准参与此次交接。')
   }
   const access = object(policy.access) && Object.hasOwn(policy.access, to.instanceId) && policy.access[to.instanceId]
   if (access !== 'project') {
     return access === 'summary'
       ? blocked('ISOLATION_REQUIRED', '仅允许摘要，不能在已有历史和项目访问权的原线程中切换。')
       : blocked('ACCESS_REQUIRED', '请先核实目标实例的项目资料授权。')
+  }
+  if (!Object.hasOwn(policy.access, from.instanceId) || policy.access[from.instanceId] !== 'project') {
+    return blocked('ACCESS_REQUIRED', '请先核实原实例的项目资料授权。')
   }
   const cross = from.instanceId !== to.instanceId
   if (cross && policy.allowHistory !== true) {
@@ -135,6 +150,12 @@ export function planHandoff(status, current, target, policy) {
       code: cross ? 'LEAD_AFTER_IDLE' : 'LEAD_NEXT_TURN', modelSelection: structuredClone(to),
       reason: cross ? '线程空闲后可在 T3 切换，下一回合读回配置并核对检查点。'
         : '当前回合保持原选型，更改配置后于下一回合核对。' })
+    if (!cross && current.activeRunId !== undefined) {
+      if (current.activeRunId !== null && !identifier(current.activeRunId)) {
+        return blocked('HOST_MISMATCH', '当前回合标识无效，请先核实宿主状态。')
+      }
+      plan.priorRunBinding = runBinding(plan, current.activeRunId)
+    }
   }
   return { ...plan, binding: binding(status, plan) }
 }
@@ -153,7 +174,8 @@ export function checkHandoff(plan, status, observed) {
     return stale('任务、成果、检查点或原计划已变更。请核对现场后重算。')
   }
   const actual = selection(observed)
-  if (!actual || (plan.threadId != null && observed.threadId !== plan.threadId) ||
+  if (!actual || (observed.waitTimedOut != null && observed.waitTimedOut !== false) ||
+      (plan.threadId != null && observed.threadId !== plan.threadId) ||
       (observed.environmentId !== undefined && observed.environmentId !== plan.environmentId)) {
     return stale('尚无同一环境和线程的有效配置回读。')
   }
@@ -161,6 +183,20 @@ export function checkHandoff(plan, status, observed) {
     return { state: 'unchanged', code: 'LEAD_CURRENT', reason: '回读仍为原选型。' }
   }
   if (isDeepStrictEqual(target, actual)) {
+    if (plan.timing === 'next_turn') {
+      const run = observed.activeRunId
+      if ((run === undefined && (plan.priorRunBinding || !idle.has(observed.status))) ||
+          (run != null && (!identifier(run) || idle.has(observed.status)))) {
+        return stale('无法核实原回合是否已经结束，请重新读取宿主状态。')
+      }
+      // T3 may expose the next configuration while the original run still
+      // uses the old model. A legacy record without a run key needs idle proof.
+      if ((run != null && (!plan.priorRunBinding || plan.priorRunBinding === runBinding(plan, run))) ||
+          (run == null && observed.status !== undefined && !idle.has(observed.status))) {
+        return { state: 'unchanged', code: 'NEXT_TURN_PENDING',
+          reason: '已读到新配置，尚未确认原回合结束，请在回合结束或下一回合重新核对。' }
+      }
+    }
     return { state: 'confirmed', code: 'SELECTION_CONFIRMED', reason: '宿主配置与目标选型一致。实际执行仍以运行回执为准。' }
   }
   return { state: 'superseded', code: 'SELECTION_SUPERSEDED', reason: '当前选型已另行调整，保留最新选择，不覆盖。' }

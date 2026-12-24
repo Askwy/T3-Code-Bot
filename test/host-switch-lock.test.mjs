@@ -60,6 +60,7 @@ function fixture(t, route = 'delegate', { shared, root = directory('../'), file 
   const verify = (planId, choice = target) => {
     const observation = structuredClone(destination)
     observation.selection.modelSelection = choice
+    if (route === 'delegate') observation.thread.activeRunId = 'fixture-next-turn'
     return { message: msg('host.verify', { planId }), destination: observation }
   }
   const settle = (planId, patch = {}) => ({ message: msg('host.settle', { planId, ...settled, ...patch }) })
@@ -98,6 +99,23 @@ function held(f) {
   assert.deepEqual(f.read(), before)
   assert.equal(f.recover().action, null)
 }
+
+test('原回合内看到新设置不会释放切换锁，下一回合再核实后才能交付', t => {
+  const f = fixture(t)
+  const planId = f.issue()
+  const early = f.verify(planId)
+  early.destination.thread.activeRunId = f.prepare().destination.thread.activeRunId
+  const response = f.host(early)
+  assert.equal(response.check.code, 'NEXT_TURN_PENDING')
+  assert.equal(response.next, 'verify')
+  assert.equal(response.action, null)
+  held(f)
+  assert.equal(f.host(early).reused, true)
+  const verified = f.host(f.verify(planId))
+  assert.equal(verified.check.state, 'confirmed')
+  assert.equal(f.read().pendingSwitch, null)
+  assert.equal(f.finish().state, 'completed')
+})
 
 for (const route of ['delegate', 'thread']) {
   test(route + ' · 配置命令未核实前不能重复换模、派工、交付或释放队列', t => {
