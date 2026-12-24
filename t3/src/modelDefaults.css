@@ -1,0 +1,24 @@
+.t3b-defaults {
+  margin: 3px 4px 8px;
+  border: 1px solid var(--b-line);
+  border-radius: 9px;
+  font-size: 12px;
+  background: var(--b-paper);
+  color: var(--b-ink);
+}
+.t3b-defaults summary { padding: 7px 9px; cursor: pointer; overflow-wrap: anywhere; }
+.t3b-defaults summary span { color: var(--b-sub); margin-inline-start: 4px; font-size: 11px; }
+.t3b-defaults :is(summary, select):focus-visible { outline: 2px solid var(--b-accent); outline-offset: -2px; }
+.t3b-defaults-body { display: grid; gap: 7px; min-width: 0; border-top: 1px solid var(--b-line); padding: 9px; }
+.t3b-defaults-info { font-size: 11.5px; line-height: 1.5; color: var(--b-sub); overflow-wrap: anywhere; }
+.t3b-defaults-body label { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.t3b-defaults-body select {
+  width: 100%; min-width: 0; padding: 6px; border-radius: 6px;
+  border: 1px solid var(--b-line); background: var(--b-card); color: var(--b-ink);
+}
+.t3b-defaults-layers, .t3b-defaults-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.t3b-defaults-body button { border-radius: 6px; padding: 6px 8px; background: var(--b-hover); }
+.t3b-defaults-layers button { flex: 1; }
+.t3b-defaults-layers [aria-pressed=true] { color: var(--b-accent); background: var(--b-mark); }
+.t3b-defaults-actions button:first-child { color: white; background: var(--b-solid); }
+.t3b-defaults-body button:enabled:hover { box-shadow: inset 0 0 0 1px var(--b-accent); }

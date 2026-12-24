@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Brain, Check, Download, FileUp, Folder, Layers, Pencil, Pin, Plus, Trash2, X } from "lucide-react";
 import { Avatar } from "./Avatar";
+import { commitArchive, linked, refreshArchive } from "./archive";
 import { memoryKeyId, parseMemories, validateRoleText } from "./core/role-memory.mjs";
 import {
   editNote, exportNotes, importNotes, removePersona, savePersona,
-  type MemoryNote, type Persona, type Vault, type VaultScope,
+  loadVault, type MemoryNote, type Persona, type Vault, type VaultScope,
 } from "./storage";
 import "./inspector.css";
 
@@ -138,32 +139,46 @@ function Panel({ scope, role, vault, onVault, project, onClose, onEdit, seed, on
     if (editing) actionArea.current?.scrollIntoView({ block: "nearest" });
   }, [editing, seed]);
 
-  function mutate(fn: () => Vault, detail: string) {
+  const [writing, setWriting] = useState(false);
+  const [original,setOriginal]=useState<MemoryNote>();
+  // The key being typed can still be incomplete or invalid. Validate on save.
+  const latest=editor && editor.kind!=="import" && editor.note.key.trim() ?
+    notes.find(item=>item.scope===editor.note.scope&&memoryKeyId(item.key)===
+      editor.note.key.normalize("NFKC").toLowerCase().replace(/\s+/gu," ").trim()):undefined;
+  const conflict=editor && editor.revision!==vault.revision;
+  async function mutate(fn: () => Promise<Vault>, detail: string) {
+    if (writing) return;
+    setWriting(true);
     try {
-      const next = fn();
+      const next = await fn();
       onVault(next);
       edit(null);
       setStatus(detail);
-    } catch (cause) {
-      setError(failure(cause));
-    }
+    } catch (cause) { setError(failure(cause)); }
+    finally { setWriting(false); }
+  }
+  function changeNote(note: MemoryNote, op: "remember"|"correct"|"forget", revision: string) {
+    const {scope: layer,key,text,pinned}=note;
+    const change = op === "forget" ? {op,key} : {op,key,text,pinned};
+    return commitArchive(scope,revision,{kind:"note",id:role.id,scope:layer,change},
+      ()=>editNote(scope,role.id,{...change,scope:layer},revision));
   }
   function save() {
-    if (!editor) return;
+    if (!editor || conflict || writing) return;
     const { revision } = editor;
     if (editor.kind === "import") {
-      mutate(() => importNotes(scope, role.id, editor.raw, editor.layer, revision), "已合并，重复条目未复制。");
+      void mutate(() => commitArchive(scope,revision,{kind:"import",id:role.id,scope:editor.layer,markdown:editor.raw},
+        ()=>importNotes(scope, role.id, editor.raw, editor.layer, revision)), "已合并，重复条目未复制。");
     } else if (editor.kind === "delete") {
-      const { key, scope: target } = editor.note;
-      mutate(() => editNote(scope, role.id, { op: "forget", key, scope: target }, revision), "已忘记指定记忆。");
+      void mutate(() => changeNote(editor.note,"forget",revision), "已忘记指定记忆。");
     } else {
       const { note } = editor;
-      mutate(() => editNote(scope, role.id, { ...note, op: editor.kind === "add" ? "remember" : "correct" }, revision),
+      void mutate(() => changeNote(note, editor.kind === "add" ? "remember" : "correct",revision),
         "已保存到" + layerLabels[note.scope] + "记忆。");
     }
   }
   return (
-    <div className="t3bi-panel">
+    <div className="t3bi-panel" inert={writing} aria-busy={writing}>
       <div className="t3bi-row t3bi-header">
         <strong className="t3bi-grow">角色资料</strong>
         <Tool title="编辑角色" onClick={onEdit}><Pencil /></Tool>
@@ -207,6 +222,17 @@ function Panel({ scope, role, vault, onVault, project, onClose, onEdit, seed, on
         <div ref={actionArea}>
           {editor && (
             <form className="t3bi-note t3bi-edit" onSubmit={event => { event.preventDefault(); save(); }}>
+              {conflict&&<div className="t3bi-notice" role="status">
+                <strong>资料已更新，下面的草稿已保留。</strong>
+                {editor.kind==="edit"&&<><p>原值 · {original?.text}</p>
+                  <p>最新 · {latest?.text??"已移除，不能用旧草稿恢复"}</p></>}
+                {editor.kind==="edit"&&latest&&<button type="button" className="t3bi-btn"
+                  onClick={()=>{setOriginal(latest);edit({...editor,revision:vault.revision})}}>核对后保留我的草稿</button>}
+                {editor.kind==="add"&&!latest&&<button type="button" className="t3bi-btn"
+                  onClick={()=>edit({...editor,revision:vault.revision})}>按新版本继续添加</button>}
+                {editor.kind==="add"&&latest&&<p>已有同名记忆，请更改标题。</p>}
+                {(editor.kind==="delete"||editor.kind==="import")&&<p>请取消后重新核对内容。</p>}
+              </div>}
               {editor.kind === "delete" ? (
                 <>
                   <strong>忘记「{editor.note.key}」？</strong>
@@ -252,7 +278,7 @@ function Panel({ scope, role, vault, onVault, project, onClose, onEdit, seed, on
               )}
               <div className="t3bi-row t3bi-end">
                 <button type="button" className="t3bi-btn" onClick={() => edit(null)}>取消</button>
-                <button type="submit" className={"t3bi-btn " + (editor.kind === "delete" ? "t3bi-danger" : "t3bi-primary")}>
+                <button type="submit" disabled={!!conflict} className={"t3bi-btn " + (editor.kind === "delete" ? "t3bi-danger" : "t3bi-primary")}>
                   {editor.kind === "delete" ? "确认忘记" : editor.kind === "import" ? "确认合并" : "保存记忆"}
                 </button>
               </div>
@@ -273,12 +299,12 @@ function Panel({ scope, role, vault, onVault, project, onClose, onEdit, seed, on
               <strong className="t3bi-grow">{note.key}</strong>
               {!editor && <>
                 <Tool title={note.pinned ? "取消置顶" : "置顶"} onClick={() => mutate(
-                  () => editNote(scope, role.id, { ...note, op: "correct", pinned: !note.pinned }, vault.revision),
+                  () => changeNote({ ...note, pinned: !note.pinned }, "correct", vault.revision),
                   note.pinned ? "已取消置顶。" : "已置顶。",
                 )}>
                   {note.pinned ? <Pin className="t3bi-pinned" /> : <Pin />}
                 </Tool>
-                <Tool title="修改记忆" onClick={() => edit({ kind: "edit", note, revision: vault.revision })}><Pencil /></Tool>
+                <Tool title="修改记忆" onClick={() => { setOriginal(note);edit({ kind: "edit", note, revision: vault.revision }); }}><Pencil /></Tool>
                 <Tool title="忘记记忆" onClick={() => edit({ kind: "delete", note, revision: vault.revision })}><Trash2 /></Tool>
               </>}
             </div>
@@ -299,7 +325,7 @@ function Panel({ scope, role, vault, onVault, project, onClose, onEdit, seed, on
             }}
           ><Download />导出</button>
         </div>}
-        <p className="t3bi-hint t3bi-foot">仅保存于本机。发送时，相关记忆会随消息提供给所选模型。</p>
+        <p className="t3bi-hint t3bi-foot">{linked(scope)?"本机统一档案":"仅当前客户端"} · 发送时，相关记忆会随消息提供给所选模型。</p>
       </div>
     </div>
   );
@@ -313,7 +339,10 @@ export function Inspector(props: InspectorProps) {
 function EditorCard({ role, scope, vault, onVault, onClose }: EditorProps) {
   // Bind edits to the revision seen when opening. Another T3 window can
   // update its copy of the role while this editor is open.
-  const [revision] = useState(vault.revision);
+  const [revision,adopt] = useState(vault.revision);
+  const [writing,setWriting]=useState(false);
+  const current=role?vault.roles.find(r=>r.id===role.id):null;
+  const conflict=revision!==vault.revision;
   const [name, setName] = useState(role?.name ?? "");
   const [job, setJob] = useState(role?.job ?? "");
   const [avatar, setAvatar] = useState(role?.avatar ?? "he");
@@ -322,32 +351,34 @@ function EditorCard({ role, scope, vault, onVault, onClose }: EditorProps) {
   const [error, setError] = useState("");
   const [imported, setImported] = useState(false);
 
-  function submit() {
-    if (deleting) return;
+  async function submit() {
+    if (deleting||writing||conflict) return;
+    setWriting(true);
     try {
       const id = role?.id ?? "r-" + Array.from(crypto.getRandomValues(new Uint8Array(16)),
         byte => byte.toString(16).padStart(2, "0")).join("");
-      const next = savePersona(scope, { id, name, job, avatar, soul }, revision);
+      const profile={ id, name, job, avatar, soul };
+      const next = await commitArchive(scope,revision,{kind:"profile",profile},
+        ()=>savePersona(scope, profile, revision));
       onVault(next, id);
       onClose();
-    } catch (cause) {
-      setError(failure(cause));
-    }
+    } catch (cause) { setError(failure(cause)); }
+    finally { setWriting(false); }
   }
-  function remove() {
-    if (!role || !deleting) return;
+  async function remove() {
+    if (!role || !deleting||writing||conflict) return;
+    setWriting(true);
     try {
-      const next = removePersona(scope, role.id, revision);
+      const next = await commitArchive(scope,revision,{kind:"remove",id:role.id},()=>removePersona(scope, role.id, revision));
       onVault(next, next.roles[0]?.id);
       onClose();
-    } catch (cause) {
-      setError(failure(cause));
-    }
+    } catch (cause) { setError(failure(cause)); }
+    finally { setWriting(false); }
   }
   const title = !role ? "新建角色" : deleting ? "删除角色" : "编辑角色";
   return (
     <form
-      role="dialog" aria-modal="true" aria-label={title} className="t3bi-dialog"
+      role="dialog" aria-modal="true" aria-label={title} className="t3bi-dialog" inert={writing} aria-busy={writing}
       onSubmit={event => { event.preventDefault(); submit(); }}
       onKeyDown={event => {
         if (event.key === "Tab") {
@@ -371,6 +402,17 @@ function EditorCard({ role, scope, vault, onVault, onClose }: EditorProps) {
         <strong className="t3bi-grow">{title}</strong>
         <Tool title="关闭" onClick={onClose}><X /></Tool>
       </div>
+      {error&&<button type="button" className="t3bi-btn" onClick={async()=>{
+        try {onVault(linked(scope)?await refreshArchive(scope):loadVault(scope));}
+        catch(cause){setError(failure(cause))}
+      }}>刷新并保留草稿</button>}
+      {conflict&&<div className="t3bi-notice" role="status">
+        {current?<p>最新 · {current.name} · {current.job} · {current.soul}</p>:
+          <p>{role?"原角色已移除，请复制草稿并重新创建。":"档案已有变化。"}</p>}
+        {!deleting&&(!role||current)&&<button type="button" className="t3bi-btn"
+          onClick={()=>{adopt(vault.revision);setError("")}}>核对后保留我的草稿</button>}
+        {deleting&&<p>请关闭后重新确认要删除的角色。</p>}
+      </div>}
       {deleting && role ? (
         <div className="t3bi-confirm">
           <div className="t3bi-row"><Avatar avatar={role.avatar} size={40} /><strong>{role.name}</strong></div>

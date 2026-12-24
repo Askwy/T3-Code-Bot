@@ -45,7 +45,7 @@ export function BotSurface(props: PanelProps) {
   return <div className="t3b-host" data-side-chat-pane="" data-layout={props.layout}>
     <Guard close={() => props.change(null)}>
       <Suspense fallback={<div className="t3b-fallback">正在打开角色面板…</div>}>
-        <Workspace {...props}/>
+        <Workspace key={JSON.stringify([props.place.environmentId,props.place.projectId,props.place.root,props.place.mainThreadId])} {...props}/>
       </Suspense>
     </Guard>
   </div>;

@@ -6,11 +6,12 @@ import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const root = fileURLToPath(new URL("../",import.meta.url));
-const head = "b4b620e1445f8589d65af3269d372353a6230e51";
+const current = "62611089b92bf7d378cbec5692f8f6c2e58570e8";
 if (!process.argv[2]) throw Error("请指定 T3 Code 的独立源码目录。");
 const vendor = realpathSync.native(process.argv[2]);
 const git = (...args) => execFileSync("git", ["-C",vendor,...args], { encoding: "utf8",windowsHide:true }).trim();
-if (git("rev-parse","HEAD") !== head || path.resolve(git("rev-parse","--show-toplevel")) !== vendor) {
+const head = git("rev-parse","HEAD");
+if (![current,"b4b620e1445f8589d65af3269d372353a6230e51"].includes(head) || path.resolve(git("rev-parse","--show-toplevel")) !== vendor) {
   throw Error("T3 Code 的提交或根目录不匹配。请使用构建脚本指定的上游提交并单独检出。");
 }
 function checkedDirectory(file) {
@@ -36,8 +37,14 @@ const file = path.join(web,"components","ChatView.tsx");
 const patch = path.join(here,"patches","preserve-usage.patch");
 if (!sync) {
   if (existsSync(folder) || git("status","--porcelain")) throw Error("请选择干净的新检出目录。");
-  git("apply","--check","--whitespace=error",patch);
-  git("apply","--whitespace=error",patch);
+  // New files are identical across both snapshots. Existing host files need
+  // version-specific contexts, including each language's upstream strings.
+  const sets = head === current ? [
+    ["--include=apps/web/src/components/sidebar/agents/*","--include=apps/web/src/components/sidebar/usage/*",patch],
+    [path.join(here,"patches","host-6261108.patch")],
+  ] : [[patch]];
+  for (const args of sets) git("apply","--check","--whitespace=error",...args);
+  for (const args of sets) git("apply","--whitespace=error",...args);
 }
 const marker = 'import { BotEntry, BotSurface, useBotPanel } from "../bot/entry";';
 let original = readFileSync(file,"utf8").replaceAll("\r\n","\n");
@@ -119,4 +126,9 @@ memory = replace(memory," && !types.isProxy(value)","").replaceAll("Buffer.byteL
 if (/node:|\bBuffer\.|types\.isProxy/u.test(memory)) throw Error("记忆模块存在未适配的 Node 接口。");
 write(path.join(core,"role-memory.mjs"),memory);
 write(path.join(core,"public-text.mjs"),moduleText("public-text.mjs"));
+write(path.join(core,"archive-wire.mjs"),moduleText("archive-wire.mjs"));
+if (head === current) {
+  const { portCurrent } = await import("./port-current.mjs");
+  portCurrent(vendor);
+}
 console.log("Bot 模块已接入 T3 Code 的工作区视图。");

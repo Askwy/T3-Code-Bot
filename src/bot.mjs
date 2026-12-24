@@ -9,6 +9,7 @@ const help = `bot · 模型分工与开发协作
   bot doctor --installed                核对正式安装的任务库
   bot role demo                         体验有长期记忆的独立角色
   bot role --help                       创建角色、查看、纠正或忘记记忆
+  bot archive --help                    连接面板与本机统一角色档案
   bot "@角色名" "问题"                   为当前 T3 主对话提取角色和相关记忆
   bot use demo                          查看示例主控、编码和审查分工
   bot use review kite/glide-1 --from demo
@@ -175,6 +176,10 @@ function formatModels(result) {
 }
 
 export async function runBot(args) {
+  if (args[0] === 'archive') {
+    const { runArchiveCommand } = await import('./archive-cli.mjs')
+    return runArchiveCommand(args.slice(1), readInput)
+  }
   const flag = args[0] === '--json' ? args[1] : args[0]
   if (flag === '--version' || flag === '-v') return showVersion(args)
   const installed = args.indexOf('--installed')

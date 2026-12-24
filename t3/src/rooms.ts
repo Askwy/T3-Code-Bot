@@ -1,6 +1,15 @@
 import type { BotModel, BotChoice } from "./host";
 import type { MemoryNote, Persona, VaultScope } from "./storage";
 
+/** Kept in the local index only. Never attach routing identifiers to the prompt. */
+export type Binding = {
+  key: string;
+  roomId: string;
+  threadId: string;
+  instanceId: string;
+  firstMessageId: string;
+  latestMessageId: string;
+};
 export type Room = {
   id: string;
   thread: string | null;
@@ -8,6 +17,8 @@ export type Room = {
   model: BotModel | null;
   memory: boolean;
   updated: number;
+  binding?: Binding;
+  pendingSend?: { operationId: string; messageId: string };
 };
 export type Book = { rev: string; rooms: Room[] };
 const initial: Room = { id: "first", thread: null, label: "新对话", model: null, memory: true, updated: 0 };
@@ -26,6 +37,37 @@ export function namespace(scope: VaultScope) {
 export function roomKey(scope: VaultScope, role: string) {
   return "bot:chats:1:" + JSON.stringify([namespace(scope), role]);
 }
+export function reserveSend(key: string, room: Room, thread: string, messageId: string, instanceId: string): Room {
+  if (room.pendingSend || !valid(messageId) || !valid(instanceId) || !valid(thread) ||
+      (room.thread !== null && (room.thread !== thread || room.binding?.instanceId !== instanceId ||
+        room.binding.key !== key || room.binding.threadId !== thread || room.binding.roomId !== room.id ||
+        room.binding.firstMessageId === messageId || room.binding.latestMessageId === messageId))) {
+    throw new Error("上次发送仍待核实或目标已变更，未重复发送。");
+  }
+  return {
+    ...room, thread, model: null, updated: Date.now(), label: room.label === "新对话" ? "对话 1" : room.label,
+    binding: { key, roomId: room.id, threadId: thread, instanceId,
+      firstMessageId: room.binding?.firstMessageId ?? messageId, latestMessageId: messageId },
+    pendingSend: { operationId: generation(), messageId },
+  };
+}
+export function confirmSend(room: Room, operationId: string, messageId: string): Room {
+  if (!room.pendingSend || room.pendingSend.operationId !== operationId ||
+      room.pendingSend.messageId !== messageId || room.binding?.latestMessageId !== messageId) {
+    throw new Error("当前回执与待核实的发送不匹配。");
+  }
+  const next = { ...room };
+  delete next.pendingSend;
+  return next;
+}
+function validReceipt(key: string, room: Room) {
+  const binding = room.binding;
+  if (!binding) return binding === undefined && room.pendingSend === undefined;
+  return binding.key === key && binding.roomId === room.id && binding.threadId === room.thread &&
+    valid(binding.threadId) && valid(binding.firstMessageId) && valid(binding.latestMessageId) &&
+    valid(binding.instanceId) && (room.pendingSend === undefined ||
+      (valid(room.pendingSend.operationId) && room.pendingSend.messageId === binding.latestMessageId));
+}
 export function readBook(key: string): Book {
   try {
     const raw = localStorage.getItem(key);
@@ -34,7 +76,7 @@ export function readBook(key: string): Book {
     if (!valid(book.rev) || !Array.isArray(book.rooms) || book.rooms.length < 1) throw Error();
     const ids = new Set<string>(), threads = new Set<string>();
     for (const room of book.rooms) {
-      if (!valid(room.id) || !valid(room.label) || ids.has(room.id) ||
+      if (!valid(room.id) || !valid(room.label) || ids.has(room.id) || !validReceipt(key, room) ||
         typeof room.memory !== "boolean" || !Number.isSafeInteger(room.updated) ||
         (room.thread !== null && (!valid(room.thread) || threads.has(room.thread))) ||
         (room.model !== null && (!valid(room.model.instanceId) || !valid(room.model.model)))) throw Error();
@@ -49,15 +91,20 @@ export function readBook(key: string): Book {
 
 export function writeBook(key: string, prior: Book, rooms: Room[]): Book {
   if (readBook(key).rev !== prior.rev) throw new Error(changed);
+  if (rooms.some(room => !validReceipt(key, room))) throw new Error(changed);
   // Never cache conversation contents or option values. Restore an exact
   // instance/model pair against the current, permitted T3 catalog each time.
-  const clean = rooms.map(({id,thread,label,memory,updated,model}) => ({
+  const clean = rooms.map(({id,thread,label,memory,updated,model,binding,pendingSend}) => ({
     id, thread, label, memory, updated,
     model: model ? { instanceId: model.instanceId, model: model.model } : null,
+    ...(binding ? {binding:{key, roomId:id, threadId:binding.threadId, instanceId:binding.instanceId,
+      firstMessageId:binding.firstMessageId, latestMessageId:binding.latestMessageId}} : {}),
+    ...(pendingSend ? {pendingSend:{operationId:pendingSend.operationId, messageId:pendingSend.messageId}} : {}),
   }));
   const book = { rev: generation(), rooms: clean };
   try { localStorage.setItem(key, JSON.stringify(book)); }
   catch { throw new Error("无法保存当前对话索引，请检查本机存储空间。"); }
+  if (readBook(key).rev !== book.rev) throw new Error(changed);
   return book;
 }
 

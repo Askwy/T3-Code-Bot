@@ -7,8 +7,11 @@ import ChatMarkdown from "../components/ChatMarkdown";
 import { Avatar } from "./Avatar";
 import type { BotPlace } from "./entry";
 import { useBotThread, type BotHost, type BotModel } from "./host";
-import { editRoom, getSession, makeTurn, newRoom, readBook, resolveChoice, roomKey, setSession,
+import { confirmSend, editRoom, getSession, makeTurn, newRoom, readBook, reserveSend, roomKey, setSession,
   userPart, writeBook, type Book, type Room } from "./rooms";
+import { verifyArchive } from "./archive";
+import { loadDefaults, ModelDefaults, resolveDefault, startsWithMemory, useModelDefaults } from "./modelDefaults";
+import { checkDraft, composeSummary, readDraft, summaryFields, writeDraft } from "./recovery";
 import { loadVault, recall, type MemoryNote, type Persona } from "./storage";
 
 type Props = {
@@ -46,15 +49,22 @@ export function Tool({ title, action, children, test, active = false, disabled =
     title={title} disabled={disabled} data-testid={test} onClick={action}>{children}</button>;
 }
 
-function chooseInitial(key: string) {
+function chooseInitial(key: string, place: BotPlace, roleId: string, host: BotHost) {
   const book = readBook(key);
+  for (const room of book.rooms) {
+    if (!room.thread && !room.model) room.memory = startsWithMemory(place,roleId,host,room.memory);
+  }
   const selected = getSession(key + ":current");
   return { book, current: book.rooms.find(r => r.id === selected)?.id ?? book.rooms[0]!.id };
 }
 
 export function RoleChat(p: Props) {
+  return <RoleWindow {...p} key={roomKey(p.place,p.person.id)}/>;
+}
+
+function RoleWindow(p: Props) {
   const key = roomKey(p.place, p.person.id);
-  const [state, set] = useState(() => chooseInitial(key));
+  const [state, set] = useState(() => chooseInitial(key, p.place, p.person.id, p.host));
   const [problem, report] = useState("");
   const [history, show] = useState(false);
   const { book, current } = state;
@@ -64,9 +74,9 @@ export function RoleChat(p: Props) {
     set({book:value,current:id}); show(false); report("");
   }
   const reload = useCallback(() => {
-    try { set(chooseInitial(key)); report(""); }
+    try { set(chooseInitial(key,p.place,p.person.id,p.host)); report(""); }
     catch (error) { report(reason(error)); }
-  }, [key]);
+  }, [key,p.place,p.person.id,p.host]);
   useEffect(() => {
     const handler = (event: StorageEvent) => { if (!event.key || event.key === key) reload(); };
     window.addEventListener("storage",handler);
@@ -75,9 +85,19 @@ export function RoleChat(p: Props) {
   function save(changed: Room) {
     open(writeBook(key,book,editRoom(book,changed)),changed.id);
   }
-  function add(model: BotModel | null = null) {
+  function add(model: BotModel | null = null, summary?: string) {
     try {
-      const next = newRoom("对话 "+(book.rooms.length + 1),model,model ? false : room.memory);
+      const previous=room.binding?.instanceId ?? room.model?.instanceId;
+      const next = newRoom("对话 "+(book.rooms.length + 1),model,false);
+      if(!model && !summary){
+        const destination=resolveDefault(p.host,p.person.id,loadDefaults(p.place,p.person.id),next,null);
+        next.memory=(!previous || previous===destination.planned?.instanceId) &&
+          startsWithMemory(p.place,p.person.id,p.host,room.memory);
+      }
+      if (summary) {
+        const draftKey=key+":"+next.id+":draft";
+        writeDraft(draftKey,readDraft(draftKey),summary,model?.instanceId ?? null,false);
+      }
       open(writeBook(key,book,[next,...book.rooms]),next.id);
     } catch (e) { report(reason(e)); }
   }
@@ -100,28 +120,34 @@ export function RoleChat(p: Props) {
       <div className="t3b-menu t3b-history">
         <div className="t3b-mini">{p.person.name}的对话 · {book.rooms.length}</div>
         {book.rooms.map(row=><button key={row.id} className={"t3b-option"+(row===room?" is-on":"")} onClick={()=>open(book,row.id)}>
-          <span>{row.label}</span><small>{row.thread?countTime(row.updated):"未发送"}</small>
+          <span>{row.label}</span><small>{row.pendingSend || (row.thread && !row.binding) ?
+            "待核实" : row.thread?countTime(row.updated):"未发送"}</small>
           {row===room && <Check size={14}/>}
         </button>)}
         <button className="t3b-option" onClick={()=>add()}><MessageSquarePlus size={15}/>新建对话</button>
       </div>
     </div>}
     {problem && <div className="t3b-alert">{problem}<button onClick={reload}>重新载入</button></div>}
-    <RoomChat {...p} key={room.id} room={room} book={book} base={key} save={save} add={add}/>
+    <RoomChat {...p} key={room.id} room={room} book={book} base={key} save={save} add={add} reload={reload}/>
   </section>;
 }
 
-type RoomProps = Props & { room:Room; book:Book; base:string; save:(room:Room)=>void; add:(model:BotModel)=>void };
+type RoomProps = Props & { room:Room; book:Book; base:string; save:(room:Room)=>void;
+  add:(model:BotModel|null,summary?:string)=>void; reload:()=>void };
 const truncate = (text:string, limit:number) => Array.from(text).slice(0,limit).join("");
 const formatRef = (model: BotModel) => model.instanceId + " · " + model.model;
 
 function RoomChat(p:RoomProps) {
   const {place,person,host,room,notes,base} = p;
-  const session=useBotThread({...place,threadId:room.thread,roleId:person.id});
+  const session=useBotThread({...place,threadId:room.thread,roleId:person.id,roomId:room.id,
+    binding:room.binding,awaiting:room.pendingSend?.messageId});
   const draftKey=base + ":" + room.id + ":draft";
-  const [draft,setDraft]=useState(()=>getSession(draftKey));
+  const [draftState,setDraft]=useState(()=>readDraft(draftKey));
+  const draft=draftState.text;
+  const [draftError,showDraftError]=useState("");
+  const [excerpt,setExcerpt]=useState("");
   const [modelSearch,search]=useState("");
-  const [pop,toggle]=useState<"model"|"details"|"rename"|null>(null);
+  const [pop,toggle]=useState<"model"|"details"|"rename"|"handoff"|null>(null);
   const [cross,setCross]=useState<BotModel|null>(null);
   const [sending,setSending]=useState(false);
   const [operation,setOperation]=useState("");
@@ -131,20 +157,41 @@ function RoomChat(p:RoomProps) {
   const feed=useRef<HTMLDivElement>(null);
   const follow=useRef(true);
   const started=useRef(false);
+  const mounted=useRef(false);
+  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[]);
   const name=person.name;
-  const baseModel=person.id==="bot" ? host.currentModel ?? host.defaultModel : host.defaultModel;
-  const planned=room.model ?? session.currentModel ?? baseModel;
-  const chosen=resolveChoice(host.models,planned);
-  const model=chosen ? (room.model ? chosen.selection : planned) : null;
+  const preference=useModelDefaults(place,person.id,host,room,session.currentModel,draft,draftState.instanceId);
+  const {planned,chosen,model}=preference;
   const modelName=chosen?.label ?? (planned ? "原模型不可用" : "选择模型");
   const recalled = room.memory ? recall(notes,draft) : [];
-  const canSend=!!(host.ready && model && !chosen?.disabled && !session.busy &&
+  const canSend=!!(host.ready && model && !chosen?.disabled && !session.busy && !room.pendingSend &&
+    !preference.error && !draftError &&
     !session.loading && !sending && !session.pending && !session.error && !cross);
   const native=()=>{session.openNative();p.onNative()};
-  const amend=(text:string)=>{
-    setDraft(text);
-    if(!setSession(draftKey,text))setOperation("无法保存临时草稿，请勿关闭窗口。");
+  const amend=(text:string,persist=draftState.saved!==null)=>{
+    try {
+      setDraft(writeDraft(draftKey,draftState,text,planned?.instanceId ?? null,persist));
+      showDraftError("");
+    } catch(e) {
+      setDraft({...draftState,text});
+      showDraftError(reason(e));
+    }
   };
+  const observed = useRef("");
+  // A reply can be lost after T3 accepts the message. Reconcile by the exact
+  // run and message ID, never by text, title, time or a second dispatch.
+  useEffect(()=>{
+    const pending=room.pendingSend;
+    const id=session.confirmedMessageId;
+    if(!pending || sending || !id || observed.current===p.book.rev)return;
+    observed.current=p.book.rev;
+    try {
+      p.save(confirmSend(room,pending.operationId,id));
+      const sent=session.messages.find(m=>m.role==="user" && m.id===id);
+      if(sent && draft.trim() && userPart(sent.text)===draft.trim())amend("");
+      setOperation("");
+    } catch(e) {setOperation(reason(e));}
+  });
   function update(room:Room) {
     try {p.save(room);setOperation("");toggle(null);search("");}
     catch(e) {setOperation(reason(e));}
@@ -156,7 +203,7 @@ function RoomChat(p:RoomProps) {
   function pick(next:BotModel){
     const previous=session.currentModel ?? planned;
     if((room.thread && !session.currentModel) ||
-       (previous && previous.instanceId!==next.instanceId && (room.thread || draft.trim() || recalled.length))){
+       (previous && previous.instanceId!==next.instanceId && (room.thread || draftState.instanceId!==next.instanceId))){
       setCross(next);toggle(null);return;
     }
     update({...room,model:next});
@@ -171,13 +218,16 @@ function RoomChat(p:RoomProps) {
       }
       let sent=false;
       const dispatch=async()=>{
+        await verifyArchive(place,p.revision);
+        if(!mounted.current)throw new Error("当前角色窗口已关闭，未发送。");
+        preference.verify();
+        checkDraft(draftKey,draftState);
         if(readBook(base).rev!==p.book.rev || loadVault(place).revision!==p.revision) {
           throw new Error("角色记忆或会话已由其他窗口更新，请重新载入后核对。");
         }
         await session.send({text:makeTurn(person,recalled,question),title:name+" · "+(room.label==="新对话"?"对话 1":room.label),
-          modelSelection:model,onBind:(thread)=>{
-            if(room.thread)throw new Error("会话已经存在。");
-            p.save({...room,thread,model:room.model,updated:Date.now(),label:room.label==="新对话"?"对话 1":room.label});
+          modelSelection:model,onReserve:(thread,messageId,instanceId)=>{
+            p.save(reserveSend(base,room,thread,messageId,instanceId));
           }});
         sent=true;
       };
@@ -186,10 +236,9 @@ function RoomChat(p:RoomProps) {
           if(!lock)throw new Error("另一个窗口正在发送，请勿重复操作。");
           await dispatch();
         });
-      }else await dispatch();
-      if(sent){
-        if(getSession(draftKey)===draft)setSession(draftKey,"");
-        setDraft((s)=>s===draft?"":s);
+      }else throw new Error("当前环境不能锁定对话发送，请在 T3 原生对话中操作。");
+      if(sent && mounted.current){
+        amend("");
         follow.current=true;
       }
     }catch(e){setOperation(reason(e));}
@@ -203,9 +252,18 @@ function RoomChat(p:RoomProps) {
     setOperation("已放进本窗口草稿。请检查摘录后再发送。");
     input.current?.focus();
   }
+  function handoff(){
+    // Selection must be entirely within this conversation, never the other
+    // pane or the primary chat. Do not auto-quote a whole reply or its metadata.
+    const selected=window.getSelection();
+    const local=selected && !selected.isCollapsed && selected.rangeCount===1 &&
+      feed.current?.contains(selected.getRangeAt(0).commonAncestorContainer);
+    setExcerpt(local ? truncate(selected.toString().trim(),1500) : "");
+    toggle("handoff");
+  }
   const providerChanged=room.thread && session.currentModel && planned &&
     session.currentModel.instanceId !== planned.instanceId;
-  const problem=operation || host.error || (!sending && session.error) || chosen?.disabled ||
+  const problem=operation || host.error || (!sending && session.error) || preference.error || chosen?.disabled ||
     (providerChanged?"当前服务商与记录不一致，请换一个模型或新建会话。":"");
   return <>
     <div className="t3b-roomline">
@@ -213,7 +271,9 @@ function RoomChat(p:RoomProps) {
         <span>{room.label}</span><PencilLine size={12}/>
       </button>
       <div className="t3b-flex"/>
-      {room.thread && <button className="t3b-textbutton" disabled={!!session.error} onClick={native}>
+      <button type="button" className="t3b-textbutton" title="可先选中本对话中的文字，再整理接续摘要"
+        disabled={sending} onMouseDown={e=>e.preventDefault()} onClick={handoff}>接续摘要</button>
+      {room.thread && <button className="t3b-textbutton" disabled={!!session.error||session.loading} onClick={native}>
         在 T3 打开<CornerUpRight size={13}/>
       </button>}
     </div>
@@ -255,10 +315,36 @@ function RoomChat(p:RoomProps) {
         e.preventDefault();const label=String(new FormData(e.currentTarget).get("label")??"").replace(/[\p{Cc}\p{Cf}]/gu," ").trim();
         if(label)update({...room,label});
       }}><label>本机对话名称<input name="label" maxLength={48} defaultValue={room.label} required/></label>
-        <p>不会修改 T3 中的角色绑定标题。</p>
+        <p>不会修改 T3 中的原生对话名称。</p>
         <button className="t3b-primary">保存</button></form> :
+      pop==="handoff" ? <form className="t3b-menu t3b-rename-form" onSubmit={e=>{
+        e.preventDefault();
+        const data=new FormData(e.currentTarget);
+        const summary=composeSummary(data);
+        if(!summary){setOperation("请至少填写一项接续内容。");toggle(null);return;}
+        const target=host.models.find(m=>JSON.stringify([m.selection.instanceId,m.selection.model])===data.get("target"));
+        if(!target || target.disabled){setOperation("目标模型已不可用，请重新选择。");toggle(null);return;}
+        p.add(target.selection,summary);
+      }}>
+        <p>只把填入的内容放进新草稿，保留当前对话。新对话默认关闭记忆，核对人设和内容后再发送。</p>
+        {excerpt && <p>已将选中文字放入目标栏，最多 1500 字，可修改或删除。</p>}
+        {summaryFields.map(label=><label key={label}>{label}<textarea name={label} maxLength={1500}
+          defaultValue={label==="目标"?excerpt:""} rows={label==="目标"&&excerpt ? 3 : 1}
+          style={{display:"block",width:"100%",border:"1px solid var(--b-line)",borderRadius:7,padding:6}}/></label>)}
+        <label>目标模型<select name="target" required style={{width:"100%"}} defaultValue={planned ?
+          JSON.stringify([planned.instanceId,planned.model]) : ""}>
+          <option disabled value="">请选择</option>
+          {host.models.map(m=>{
+            const value=JSON.stringify([m.selection.instanceId,m.selection.model]);
+            return <option key={value} value={value} disabled={!!m.disabled}>{formatRef(m.selection)}</option>;
+          })}
+        </select></label>
+        <button type="submit" className="t3b-primary">生成接续草稿</button>
+        <button type="button" onClick={()=>toggle(null)}>取消</button>
+      </form> :
       pop==="details" ? <div className="t3b-menu t3b-context">
         <div className="t3b-mini">这次发送给 {chosen?.provider??"所选服务商"} 的资料</div>
+        <div className="t3b-mini">{preference.summary}</div>
         <p>{person.soul}</p>
         {recalled.map(n=><p key={n.scope+n.key}><b>{n.key}</b> · {n.text}</p>)}
         <div className="t3b-mini">人设随本次消息发送。T3 会保留会话历史，关闭记忆不会清除旧消息。</div>
@@ -266,6 +352,7 @@ function RoomChat(p:RoomProps) {
           <Brain size={15}/>{room.memory?"本对话停用记忆":"本对话启用记忆"}
         </button></div>:
       <div className="t3b-menu t3b-picker">
+        <ModelDefaults state={preference} />
         <label className="t3b-filter"><Search size={14}/><input aria-label="筛选模型" placeholder="搜索服务商或模型"
           value={modelSearch} onChange={e=>search(e.target.value)}/></label>
         <div className="t3b-mini">在当前 T3 目录中选择 · 监督模式</div>
@@ -279,6 +366,13 @@ function RoomChat(p:RoomProps) {
       </div>}
     </div>}
     <div className="t3b-compose">
+      {room.pendingSend && !sending && <div className="t3b-alert" role="status">
+        <span>发送结果待核实，不会重发。请核对 T3 原生记录。</span>
+        <button type="button" onClick={p.reload}>重新核对</button>
+      </div>}
+      {draftError && <div className="t3b-alert" role="alert"><span>{draftError}</span>
+        <button type="button" onClick={()=>{try {setDraft(readDraft(draftKey));showDraftError("")}catch(e){showDraftError(reason(e))}}}>载入最新草稿</button>
+      </div>}
       {session.pending && <div className="t3b-alert"><span>有问题或审批需要你处理。</span><button onClick={native}>进入原对话</button></div>}
       {problem && <div className="t3b-alert" role="status"><span>{problem}</span>
         {operation && <Tool action={()=>setOperation("")} title="关闭提示"><X size={13}/></Tool>}</div>}
@@ -300,7 +394,7 @@ function RoomChat(p:RoomProps) {
           <Tool title="引用主对话最近一条回复到草稿" action={cite} disabled={sending}><Quote size={15}/></Tool>
           <button type="button" className="t3b-model" data-testid={"t3b-model-"+person.id}
             title={planned?formatRef(planned):"选择模型"} onClick={()=>{search("");toggle("model")}}
-            disabled={sending||session.busy||session.pending}>
+            disabled={sending||session.busy||session.pending||!!room.pendingSend}>
             <span>{chosen ? chosen.provider+" · " : ""}{modelName}</span><ChevronDown size={13}/>
           </button>
           <div className="t3b-flex"/>
@@ -314,7 +408,15 @@ function RoomChat(p:RoomProps) {
               disabled={!canSend||!!providerChanged||!draft.trim()} onClick={()=>void send()}><ArrowUp size={18}/></button>}
         </div>
       </div>
-      <div className="t3b-disclosure"><ShieldCheck size={12}/><span title={place.root}>{place.project} · 项目根目录</span><span>{room.thread?"独立会话":"发送时新建会话"} · 监督模式</span></div>
+      <div className="t3b-disclosure">
+        <ShieldCheck size={12}/><span title={place.root}>{place.project} · 监督模式</span>
+        <label title="默认仅保留在当前窗口。勾选后会把本对话草稿以明文保存到当前设备。">
+          <input type="checkbox" checked={draftState.saved!==null} disabled={sending}
+            onChange={e=>amend(draft,e.target.checked)}/> 关窗后保留草稿
+        </label>
+        <button className="t3b-textbutton" type="button" aria-label="清空本对话草稿" disabled={sending||!draft}
+          onClick={()=>amend("")}>清空</button>
+      </div>
     </div>
   </>;
 }

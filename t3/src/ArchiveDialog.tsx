@@ -1,0 +1,121 @@
+import { useEffect, useRef, useState } from "react";
+import { Database, X } from "lucide-react";
+import { beginMigration, checkStore, connect, connection, exchange, linked, withProfileLock, type Preview } from "./archive";
+import { loadVault, type Vault, type VaultScope } from "./storage";
+
+type Props = { scope: VaultScope; onClose: () => void; onReady: (data: Vault) => void };
+type Choice = "keep" | "incoming" | {rename: string};
+type Plan = { data: Vault; remote: Vault; preview: Preview; operationId: string };
+const label = (value: unknown) => {
+  if (!value || typeof value !== "object") return "无";
+  if ("key" in value && "text" in value) return String(value.key)+" · "+String(value.text)+
+    (("pinned" in value && value.pinned)?"（置顶）":"");
+  return "name" in value && "soul" in value ? [value.name,"job" in value?value.job:"",
+    "avatar" in value?"头像 "+String(value.avatar):"",value.soul].join(" · ") : "";
+};
+
+export function bindingFor(scope: VaultScope) {
+  const bytes = new TextEncoder().encode(JSON.stringify([scope.environmentId,scope.projectId]));
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
+}
+export function ArchiveDialog({scope,onClose,onReady}: Props) {
+  const [code, setCode] = useState(connection(scope)?.code ?? "");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [plan, setPlan] = useState<Plan>();
+  const [choices, setChoices] = useState<Record<string,Choice>>({});
+  const open=useRef(true);
+  useEffect(()=>{open.current=true;return ()=>{open.current=false}},[]);
+  const bound=linked(scope);
+  async function run(action:()=>Promise<void>) {
+    if(busy) return;
+    setBusy(true);setError("");
+    try {await action()}
+    catch(e) { setError(e instanceof Error && /[\u4e00-\u9fa5]/u.test(e.message) ? e.message : "档案未连接，请核对本机服务和连接码。") }
+    finally {setBusy(false)}
+  }
+  function accept(remote:Vault) {
+    if (!open.current) return;
+    connect(scope,code,remote);
+    onReady(remote);
+  }
+  async function inspect() {
+    const remote=await exchange<Vault>(scope,code,{op:"read"});
+    checkStore(scope,remote);
+    if (bound) {accept(remote);return}
+    const data=loadVault(scope);
+    const preview=await exchange<Preview>(scope,code,{op:"preview",data});
+    if (remote.revision!==preview.revision) throw Error("资料已变化，请重新连接。");
+    setChoices({});
+    setPlan({data,remote,preview,operationId:crypto.randomUUID()});
+  }
+  async function apply(prepared:Plan,onlyExisting=false) {
+    await withProfileLock(scope,async()=>{
+      const checkSource=()=>{
+        checkStore(scope,prepared.remote);
+        if (!open.current||linked(scope)||loadVault(scope).revision!==prepared.data.revision)
+          throw Error("原资料已变化，请关闭后重新预览。");
+      };
+      checkSource();
+      beginMigration(scope,prepared.remote);
+      const expectedRevision=prepared.preview.revision;
+      const remote=await exchange<Vault>(scope,code,onlyExisting?{op:"bind",expectedRevision}:
+        {op:"merge",data:prepared.data,choices,operationId:prepared.operationId,expectedRevision});
+      checkSource();
+      accept(remote);
+    });
+  }
+  const unresolved = plan?.preview.conflicts.some(c=>{
+    const v=choices[c.index]; return !v || (typeof v==="object"&&!v.rename.trim());
+  });
+  return <div className="t3b-modal" onKeyDown={e=>{
+    e.stopPropagation();if(e.key==="Escape"&&!busy)onClose();
+  }}>
+    <section role="dialog" aria-label="本机统一档案" className="t3b-archive">
+      <header><Database size={17}/><strong>本机统一档案</strong>
+        <button className="t3b-tool" disabled={busy} onClick={onClose} aria-label="关闭档案连接"><X size={16}/></button>
+      </header>
+      <p>在本机运行 1.2 版命令行。将下方参数用于当前项目的 <code>bot archive serve</code> 和 <code>bot role</code> 命令。项目目录必须与这里一致。</p>
+      <code className="t3b-binding">{scope.root}</code>
+      <input aria-label="项目绑定参数" readOnly value={"--binding "+bindingFor(scope)} onFocus={e=>e.target.select()}/>
+      <p>连接码仅在服务运行期间有效，不要粘贴到聊天中。关闭客户端后需重新连接。</p>
+      <input type="password" aria-label="本机连接码" autoComplete="off" placeholder="粘贴本机连接码"
+        value={code} onChange={e=>{setCode(e.target.value);setPlan(undefined);setError("")}} disabled={busy}/>
+      {!plan && <button className="t3b-primary" disabled={busy||!code.trim()} onClick={()=>void run(inspect)}>
+        {bound?"重新连接":"连接并预览迁移"}</button>}
+      {plan && <>
+        <p>当前面板 {plan.data.roles.length} 个角色 · 统一档案 {plan.remote.roles.length} 个角色。
+          新增 {plan.preview.added} 项，相同 {plan.preview.same} 项，冲突 {plan.preview.conflicts.length} 项。</p>
+        <details><summary>查看准备迁入的角色和记忆范围</summary>
+          {plan.data.roles.map(r=><p key={r.id}>{r.name} · 项目 {plan.data.notes[r.id]?.filter(n=>n.scope==="project").length}
+            {" / "}跨项目 {plan.data.notes[r.id]?.filter(n=>n.scope==="shared").length}</p>)}
+        </details>
+        {plan.preview.conflicts.map(c=>{
+          const v=choices[c.index];
+          const choose=(item:Choice)=>setChoices(s=>({...s,[c.index]:item}));
+          return <fieldset key={c.index} disabled={busy}>
+            <legend>{c.role} · {c.layer==="project"?"项目":c.layer==="shared"?"跨项目":"人设"}</legend>
+            <p>{c.kind==="forgotten"?"此项已被遗忘":c.kind==="identity"?"同名角色身份不同或标识已停用，请跳过并核对源资料。":"现有 · "+label(c.before)}</p>
+            <p>迁入 · {label(c.after)}</p>
+            <select aria-label={c.role+"的冲突处理"} value={typeof v==="object"?"rename":v??""}
+              onChange={e=>choose(e.target.value==="rename"?{rename:""}:e.target.value as Choice)}>
+              <option value="" disabled>选择处理方式</option>
+              <option value="keep">保留现有，跳过迁入项</option>
+              {c.kind!=="identity"&&<option value="incoming">{c.kind==="forgotten"?"明确恢复此条":"采用迁入项"}</option>}
+              {(c.kind==="note"||c.kind==="forgotten")&&<option value="rename">改名并存</option>}
+            </select>
+            {typeof v==="object"&&<input aria-label="新记忆键名" value={v.rename} onChange={e=>choose({rename:e.target.value})}/>}
+          </fieldset>;
+        })}
+        <p>迁移含当前项目记忆、角色人设与同一角色的跨项目记忆。切换后本环境旧面板资料只读，其他项目也需分别连接。不会导入聊天、草稿或授权。</p>
+        <footer>
+          <button onClick={()=>setPlan(undefined)} disabled={busy}>重新核对</button>
+          {!!plan.remote.roles.length && <button disabled={busy} onClick={()=>void run(()=>apply(plan,true))}>仅使用已有档案</button>}
+          <button className="t3b-primary" disabled={busy||unresolved} onClick={()=>void run(()=>apply(plan))}>备份并合并</button>
+        </footer>
+      </>}
+      {busy&&<p role="status">正在核对本机档案…</p>}
+      {error&&<p role="alert">{error}</p>}
+    </section>
+  </div>;
+}

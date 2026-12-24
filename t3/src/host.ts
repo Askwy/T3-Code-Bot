@@ -31,17 +31,25 @@ import {
 } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { roomKey, type Binding } from "./rooms";
 
 export type BotScope = { environmentId: string; projectId: string; mainThreadId: string; root?: string };
 export type BotModel = { instanceId: string; model: string; options?: Record<string, string | boolean> };
-export type BotChoice = { selection: BotModel; label: string; provider: string; disabled?: string };
+export type BotChoice = {
+  selection: BotModel; label: string; provider: string; disabled?: string;
+  descriptors?: NonNullable<NonNullable<ServerProvider["models"][number]["capabilities"]>["optionDescriptors"]> | undefined;
+};
 export type BotMessage = { id: string; role: "user" | "assistant"; text: string; time?: string };
-export type BotThreadScope = BotScope & { threadId: string | null; roleId: string };
+export type BotThreadScope = BotScope & {
+  root: string; roomId: string; threadId: string | null; roleId: string;
+  binding?: Binding | undefined;
+  awaiting?: string | undefined;
+};
 export type BotSend = {
   text: string;
   title: string;
   modelSelection: BotModel;
-  onBind: (threadId: string) => void;
+  onReserve: (threadId: string, messageId: string, instanceId: string) => void;
 };
 export type BotHost = {
   models: BotChoice[];
@@ -52,6 +60,7 @@ export type BotHost = {
 };
 export type BotThread = {
   messages: BotMessage[];
+  confirmedMessageId: string | null;
   busy: boolean;
   pending: boolean;
   error: string | null;
@@ -72,6 +81,7 @@ const isRole = (id: string) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/
 const prefix = (roleId: string) => "[bot:" + roleId + "] ";
 
 function providerIssue(provider: ServerProvider): string | null {
+  if (provider.modelsIncomplete) return "模型目录不完整，请在 T3 刷新";
   if (!provider.enabled || provider.status === "disabled") return "已停用";
   if (!provider.installed || provider.availability === "unavailable") return "当前环境不可用";
   if (provider.auth.status === "unauthenticated") return "需要登录";
@@ -95,6 +105,7 @@ export function botChoices(providers: readonly ServerProvider[]): BotChoice[] {
       selection: { instanceId: p.instanceId, model: model.slug },
       label: model.name || model.slug,
       provider: p.displayName || p.instanceId,
+      ...(model.capabilities?.optionDescriptors ? { descriptors: model.capabilities.optionDescriptors } : {}),
       ...(disabled ? { disabled } : {}),
     }));
   });
@@ -163,26 +174,50 @@ export function useBotHost(scope: BotScope): BotHost {
 type RoleTarget = Pick<OrchestrationV2ThreadProjection["thread"],
   "id" | "projectId" | "title" | "runtimeMode" | "worktreePath" | "lineage" |
   "forkedFrom" | "archivedAt" | "deletedAt" | "delegatedFrom" | "workflowRun" |
-  "handoff" | "guestShare" | "historyOrigin" | "linkOrigin">;
+  "handoff" | "historyOrigin" | "linkOrigin"> & {
+    // A compact shell can omit this field. The full projection is checked
+    // independently before showing content, sending, navigating or interrupting.
+    readonly guestShare?: unknown;
+  };
 
 export function validBotTarget(scope: BotThreadScope, thread: RoleTarget): boolean {
+  const binding = scope.binding;
   return isRole(scope.roleId) && !!scope.threadId && scope.threadId !== scope.mainThreadId &&
+    !!binding && binding.key === roomKey(scope, scope.roleId) && binding.roomId === scope.roomId &&
+    binding.threadId === scope.threadId && identifier(binding.firstMessageId) &&
+    identifier(binding.latestMessageId) && identifier(binding.instanceId) &&
     thread.id === scope.threadId && thread.projectId === scope.projectId &&
-    thread.title.startsWith(prefix(scope.roleId)) && thread.runtimeMode === supervision &&
+    thread.runtimeMode === supervision &&
     thread.archivedAt == null && thread.deletedAt == null && thread.worktreePath === null &&
     thread.lineage.rootThreadId === thread.id && thread.lineage.parentThreadId === null &&
     thread.lineage.relationshipToParent === null && !thread.lineage.sideChat &&
     !thread.lineage.workflowStep && !thread.forkedFrom && !thread.delegatedFrom &&
-    !thread.workflowRun && !thread.handoff && !thread.guestShare && !thread.historyOrigin && !thread.linkOrigin;
+    !thread.workflowRun && !thread.handoff && thread.guestShare == null && !thread.historyOrigin && !thread.linkOrigin;
 }
 
 function roleShell(scope: BotThreadScope, sh: EnvironmentThreadShell | null) {
-  return sh && sh.environmentId === scope.environmentId && validBotTarget(scope, sh.source) ? sh : null;
+  return sh && sh.environmentId === scope.environmentId && sh.id === scope.threadId &&
+    sh.modelSelection.instanceId === scope.binding?.instanceId && validBotTarget(scope, sh.source) ? sh : null;
+}
+
+// Even a perfectly matching display name is not proof. A new binding must be
+// corroborated by the first T3 run and its locally visible user message.
+function received(scope: BotThreadScope, data: OrchestrationV2ThreadProjection, id: string, first = false) {
+  const run = data.runs.find(r => r.threadId === scope.threadId && r.userMessageId === id &&
+    r.providerInstanceId === scope.binding?.instanceId && (!first || r.ordinal === 1));
+  return !!run && data.visibleTurnItems.some(({visibility, sourceThreadId, item}) =>
+    visibility === "local" && sourceThreadId === scope.threadId && item.type === "user_message" &&
+    item.threadId === scope.threadId && item.runId === run.id && item.messageId === id);
+}
+function matchesProjection(scope: BotThreadScope, data: OrchestrationV2ThreadProjection) {
+  return !!scope.binding && validBotTarget(scope, data.thread) &&
+    data.thread.modelSelection.instanceId === scope.binding.instanceId &&
+    received(scope, data, scope.binding.firstMessageId, true);
 }
 
 const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 export function botMessages(scope: BotThreadScope, data: OrchestrationV2ThreadProjection): BotMessage[] {
-  if (!validBotTarget(scope, data.thread)) return [];
+  if (!matchesProjection(scope, data)) return [];
   const texts = new Map(data.messages.filter((m) => m.threadId === scope.threadId)
     .map((m) => [m.id, m.text]));
   // The visible projection already handles rollbacks. Never render hidden tool
@@ -190,7 +225,7 @@ export function botMessages(scope: BotThreadScope, data: OrchestrationV2ThreadPr
   const messages: BotMessage[] = [];
   for (const { sourceThreadId, visibility, item } of data.visibleTurnItems) {
     if (visibility !== "local" || sourceThreadId !== scope.threadId ||
-        (item.type !== "user_message" && item.type !== "assistant_message")) continue;
+        (item.type !== "user_message" && item.type !== "assistant_message") || item.threadId !== scope.threadId) continue;
     const text = item.text || texts.get(item.messageId);
     if (!text?.trim()) continue;
     messages.push({
@@ -219,7 +254,7 @@ function flags(sh: EnvironmentThreadShell, data: OrchestrationV2ThreadProjection
   return { pending, busy };
 }
 
-const lostScope = "无法核实角色对话。请检查原生对话是否已归档、改名或改变了权限。";
+const lostScope = "无法核实角色对话。请在 T3 中核对消息归属、项目和权限，或另开对话。";
 const unconfirmed = "尚未核实发送结果，请先在 T3 原生对话中查看，避免重复发送。";
 
 // A send may originate from a handler awaiting a role-memory read. Recheck the
@@ -234,7 +269,10 @@ function verified(scope: BotThreadScope) {
   );
   if (mismatch) throw new Error(mismatch);
   if (!isRole(scope.roleId)) throw new Error(lostScope);
-  if (scope.threadId === null) return null;
+  if (scope.threadId === null) {
+    if (scope.binding || scope.awaiting) throw new Error(lostScope);
+    return null;
+  }
   const ref = targetRef(scope);
   if (!ref) throw new Error(lostScope);
   const sh = roleShell(scope, appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref)));
@@ -242,7 +280,7 @@ function verified(scope: BotThreadScope) {
   const detail = appAtomRegistry.get(environmentThreadDetails.stateAtom(ref));
   const data = Option.getOrNull(detail.data);
   if (detail.status !== "live" || Option.isSome(detail.error) || !data ||
-      !validBotTarget(scope, data.thread) || data.thread.modelSelection.instanceId !== sh.modelSelection.instanceId) {
+      !matchesProjection(scope, data) || data.thread.modelSelection.instanceId !== sh.modelSelection.instanceId) {
     throw new Error("请等角色对话同步完成后再操作。");
   }
   return { ...flags(sh, data), sh, data };
@@ -265,7 +303,7 @@ export function useBotThread(scope: BotThreadScope): BotThread {
   const validProject = projectMatches(scope, workspace);
   const detail = useEnvironmentThread(sh && validProject ? environment : null, sh && validProject ? sh.id : null);
   const raw = Option.getOrNull(detail.data);
-  const data = sh && raw && validBotTarget(scope, raw.thread) ? raw : null;
+  const data = allowed && live && validProject && sh && raw && matchesProjection(scope, raw) ? raw : null;
   const state = sh ? flags(sh, data) : { busy: false, pending: false };
   const key = sendKey(scope);
   const [posting, setPosting] = useState<string | null>(null);
@@ -275,6 +313,7 @@ export function useBotThread(scope: BotThreadScope): BotThread {
   const error = !validProject || !isRole(scope.roleId) ? lostScope
     : !live ? "未连接到 T3，暂时无法发送。"
     : !allowed ? "当前环境没有对话操作权限。"
+    : scope.threadId && !scope.binding ? "旧对话缺少首条消息关联。请从 T3 项目列表查看历史，或新建角色对话。"
     : scope.threadId !== null && (!sh || (raw && !data) || detail.status === "deleted") ? lostScope
     : Option.isSome(detail.error) ? "角色对话同步失败，请在 T3 中查看。"
     : null;
@@ -282,6 +321,7 @@ export function useBotThread(scope: BotThreadScope): BotThread {
 
   async function send(input: BotSend) {
     if (!input.text.trim()) throw new Error("请先输入消息。");
+    if (scope.awaiting) throw new Error(unconfirmed);
     if (sending.has(key)) throw new Error("该对话正在发送，请勿重复操作。");
     const existing = verified(scope);
     if (existing?.pending) throw new Error("请先在 T3 原生对话中处理待答问题或审批。");
@@ -301,19 +341,16 @@ export function useBotThread(scope: BotThreadScope): BotThread {
     sending.add(key);
     setPosting(key);
     try {
-      if (!existing) {
-        // Bind before dispatch. A lost acknowledgement may never justify starting
-        // a second thread. The callback must fail if the room has been replaced.
-        input.onBind(threadId);
-      }
+      // Persist the operation before *every* dispatch. A callback failure must
+      // prevent any host request, including follow-ups on an existing thread.
+      input.onReserve(threadId, message.messageId, selection.instanceId);
       const result = await start({
         environmentId: environment,
         input: {
           threadId, message, modelSelection: selection, createdAt,
           runtimeMode: supervision, interactionMode: "default",
           dispatchMode: "start", resendAfterSocketLoss: false,
-          // Supplying titleSeed would enable automatic title generation, losing
-          // the role marker used to recognize this independent conversation.
+          // The initial role prefix is a visual aid, not an ownership check.
           ...(existing ? {} : {
             bootstrap: {
               createThread: {
@@ -337,7 +374,8 @@ export function useBotThread(scope: BotThreadScope): BotThread {
     const current = verified(scope);
     // A stale stop must not hit a later turn, even inside the same role thread.
     if (!current || !runId || current.sh.source.activeRunId !== runId ||
-        !current.data.runs.some((run) => run.id === runId && working.has(run.status))) {
+        !current.data.runs.some((run) => run.id === runId && run.threadId === scope.threadId &&
+          run.userMessageId === scope.binding?.latestMessageId && working.has(run.status))) {
       throw new Error("没有可核实的当前回合，请在 T3 中查看运行状态。");
     }
     const result = await interrupt({ environmentId: environment, input: { threadId: current.sh.id, runId } });
@@ -345,13 +383,16 @@ export function useBotThread(scope: BotThreadScope): BotThread {
   }
 
   function openNative() {
-    if (!ref || !projectMatches(scope, appAtomRegistry.get(environmentProjects.projectAtom(project))) ||
-        !roleShell(scope, appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref)))) return;
+    if (!ref) return;
+    try { if (!verified(scope)) return; } catch { return; }
     void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
   }
 
   return {
     messages: data ? botMessages(scope, data) : [],
+    confirmedMessageId: data && !error && !loading && scope.awaiting &&
+      scope.awaiting === scope.binding?.latestMessageId && received(scope, data, scope.awaiting)
+      ? scope.awaiting : null,
     busy: posting === key || state.busy,
     pending: state.pending,
     currentModel: selected(sh?.modelSelection),

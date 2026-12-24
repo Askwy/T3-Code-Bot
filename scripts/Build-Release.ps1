@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $OutputDirectory,
     [switch] $Windows,
+    [switch] $Panel,
     [string] $WebView2Package
 )
 
@@ -111,7 +112,7 @@ if ($dest -eq [IO.Path]::GetPathRoot($dest) -or $dest -match '(^|[\\/])\.git([\\
     $relative -match '^(\.|src|test|tests|docs|examples|panel|scripts|t3)(/|$)') {
     throw 'Choose a dedicated output directory outside the source files.'
 }
-foreach ($name in 'CHANGELOG.md', 'SECURITY.md', 'KNOWN_ISSUES.md', 'LICENSE', 'scripts/soak.mjs', 'scripts/install.mjs') {
+foreach ($name in 'README.en.md', 'CHANGELOG.md', 'SECURITY.md', 'KNOWN_ISSUES.md', 'LICENSE', 'scripts/soak.mjs', 'scripts/install.mjs') {
     if (Test-Path -LiteralPath (Join-Path $sourceRoot $name)) { $fixed += $name }
 }
 # Only the extension layer is distributed here. Do not collect upstream,
@@ -120,6 +121,10 @@ foreach ($folder in 't3','t3/src','t3/src/core','t3/patches') {
     Assert-BuildDirectory (Join-Path $sourceRoot $folder)
 }
 $fixed += @('t3/README.md','t3/prepare.mjs','t3/Build-Frontend.ps1','t3/Build-Panel.cmd','t3/LICENSE-T3.txt',
+    't3/Panel-Checks.ps1','t3/port-current.mjs','t3/patches/host-6261108.patch',
+    't3/src/archive.ts','t3/src/ArchiveDialog.tsx','t3/src/core/archive-wire.d.mts','t3/src/archive.browser.test.tsx',
+    't3/src/modelDefaults.tsx','t3/src/modelDefaults.css','t3/src/modelDefaults.test.ts','t3/src/modelDefaults.browser.test.tsx',
+    't3/src/recovery.ts','t3/src/recovery.test.ts',
     't3/patches/preserve-usage.patch','t3/patches/README.md','t3/src/core/role-memory.d.mts',
     't3/src/Avatar.tsx','t3/src/avatars.svg','t3/src/entry.css','t3/src/entry.tsx','t3/src/host.ts',
     't3/src/host.test.ts','t3/src/Inspector.tsx','t3/src/inspector.css','t3/src/RoleChat.tsx',
@@ -128,6 +133,8 @@ $fixed += @('t3/README.md','t3/prepare.mjs','t3/Build-Frontend.ps1','t3/Build-Pa
 foreach ($folder in $patterns.Keys) {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $sourceRoot $folder) -Force -File) {
         if ($file.Name -cnotmatch $patterns[$folder] -or $file.Name.StartsWith('.')) { continue }
+        # Local planning/review records are not part of the distributable.
+        if ($folder -eq 'docs' -and $file.Name -like 'DEVELOPMENT-PLAN*.md') { continue }
         if ($file.Name -in 'SOUL.md', 'MEMORY.md' -or
             $file.Name -notmatch '\A[\p{L}\p{N}][\p{L}\p{N} ._-]*\z' -or
             $file.Name -match '(^|\.)(tmp|temp|bak|private|local|snapshot)\.') {
@@ -150,6 +157,10 @@ $sourceName = "bot-$($manifest.version).zip"
 $desktopName = "bot-$($manifest.version)-win-x64.zip"
 $artifacts = @($sourceName, 'bot-panel.html')
 if ($Windows) { $artifacts += $desktopName }
+if ($Panel) {
+    $panelName = "bot-$($manifest.version)-t3.zip"
+    $artifacts += $panelName
+}
 $allNames = $artifacts + 'SHA256SUMS.txt'
 foreach ($name in $allNames) {
     if (Test-Path -LiteralPath (Join-Path $dest $name)) { throw "Output already exists: $name" }
@@ -192,6 +203,18 @@ try {
         $assets = Get-DesktopAssets $tree $isolated $WebView2Package
         $assets['bot-panel.html'] = $sample
         New-BotArchive (Join-Path $work $desktopName) ($files + $assets)
+    }
+
+    if ($Panel) {
+        # Include the source CLI so optional pairing always uses this version.
+        $bundle = @{}
+        foreach ($name in $files.Keys) {
+            if ($name -match '^(t3/|src/|examples/)' -or $name -in @(
+                'LICENSE','bot.cmd','package.json','SECURITY.md','KNOWN_ISSUES.md',
+                'docs/PANEL-SETUP.md','docs/ARCHIVE.md','panel/view.html'
+            )) { $bundle[$name] = $files[$name] }
+        }
+        New-BotArchive (Join-Path $work $panelName) $bundle
     }
 
     $sums = foreach ($name in $artifacts) {

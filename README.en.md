@@ -2,31 +2,33 @@
 
 [简体中文](README.md) · **English**
 
+> **What's new in 1.2.0** — Set model defaults per role, resume verified conversations after a rename, and turn selected text into a handoff draft. The panel and CLI can optionally use a [shared local archive](docs/ARCHIVE.md). [Release notes](CHANGELOG.md) · [Setup and rollback](docs/PANEL-SETUP.md)
+
 Work with several AI roles in one T3 Code project. Ask a designer how to lay out bilingual subtitles in one pane and a developer how to preview font changes in the other. Each role keeps its own conversation history, leaving the main thread free for decisions about the player as a whole.
 
-[Set up the role panel](#set-up-the-role-panel) · [Try the CLI offline](#try-the-cli-offline) · [Download v1.1.0](https://github.com/Askwy/T3-Code-Bot/releases/tag/v1.1.0) · [Known issues](KNOWN_ISSUES.md)
+[Set up the role panel](#set-up-the-role-panel) · [Try the CLI offline](#try-the-cli-offline) · [Download v1.2.0](https://github.com/Askwy/T3-Code-Bot/releases/tag/v1.2.0) · [Known issues](KNOWN_ISSUES.md)
 
 ![Two T3 Code conversations side by side. Xiaolan discusses subtitle layout and Aze explains live previews.](docs/role-split.png)
 
 You can use either part of the project on its own.
 
 - **The role panel** is an unofficial custom frontend for T3 Code Desktop. Create roles, choose a model for each chat, and save project decisions as memories. Conversations run in native T3 threads.
-- **The `bot` CLI** previews model assignments for coordination, coding, and review. It also tracks tasks, records verification results, and searches lessons from earlier work. To explore two sample tasks without installing anything, download the [offline task dashboard](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.1.0/bot-panel.html) and open it in a browser.
+- **The `bot` CLI** previews model assignments for coordination, coding, and review. It also tracks tasks, records verification results, and searches lessons from earlier work. To explore two sample tasks without installing anything, download the [offline task dashboard](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.2.0/bot-panel.html) and open it in a browser.
 
 ## Set up the role panel
 
 These steps cover **Windows with T3 Code Desktop**. You can build and load the panel without installing the CLI or migrating a task database. The panel uses Chinese labels, so this guide includes the labels you’ll see on screen.
 
-1. Install Git, PowerShell 7, Node.js, and pnpm. The first build downloads T3 Code and its dependencies. For a matching toolchain, use Node.js 26.14.0 and pnpm 12.26.0, the versions specified by the [pinned T3 Code revision](https://github.com/pingdotgg/t3code/blob/b4b620e1445f8589d65af3269d372353a6230e51/package.json).
-2. Download [bot-1.1.0-t3.zip](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.1.0/bot-1.1.0-t3.zip), check its hash against [SHA256SUMS.txt](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.1.0/SHA256SUMS.txt), and extract the entire archive. It contains the panel source and build scripts. If you already cloned the repository, skip the download.
+1. Install Git, PowerShell 7, Node.js, and pnpm. The first build downloads T3 Code and its dependencies. For a matching toolchain, use Node.js 26.14.0 and pnpm 12.26.0, and review [how the build selects a pinned T3 Code revision](docs/PANEL-SETUP.md).
+2. Download [bot-1.2.0-t3.zip](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.2.0/bot-1.2.0-t3.zip), check its hash against [SHA256SUMS.txt](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.2.0/SHA256SUMS.txt), and extract the entire archive. It contains the panel source and build scripts. If you already cloned the repository, skip the download.
 3. Double-click `bot\t3\Build-Panel.cmd` in the extracted folder, or `t3\Build-Panel.cmd` in your clone. Wait for the checks and build to finish. The script prints the path to the new `dist` folder.
-4. In T3 Code Desktop, press **Alt** and choose **View → Use Custom Frontend…**. Select `%USERPROFILE%\T3-Code-Bot-build\dist`. Only load a build you trust. A custom frontend runs with the desktop app’s permissions.
+4. In T3 Code Desktop, press **Alt** and choose **View → Use Custom Frontend…**. Select the `dist` folder printed by the build script. Only load a build you trust. A custom frontend runs with the desktop app’s permissions.
 5. Open a regular project conversation and click **Bot** in the title bar. If the button is missing, check that the folder you selected contains `index.html`. The button is hidden in scratch chats and pop-out windows.
 
 <details>
 <summary>Using another build directory or rebuilding an existing installation</summary>
 
-The build script needs a directory that doesn’t exist yet. Open PowerShell 7 in the folder containing `t3` and `src`, then choose a fresh path.
+The launcher can reuse a verified build. To keep an older build and create a separate one, choose a new directory. Open PowerShell 7 in the folder containing `t3` and `src`, then choose a fresh path.
 
 ```powershell
 pwsh -NoProfile -File .\t3\Build-Frontend.ps1 -BuildDirectory "$HOME\T3-Code-Bot-build-2" -Check
@@ -44,7 +46,7 @@ Choose **并排** (Split) and select **小岚** (Xiaolan, product designer) and 
 2. **Give Aze the design you chose.** Copy the relevant part of Xiaolan’s reply into the other pane and ask, “How can we preview this while the slider moves and save the setting only when the user releases it?” The panes keep separate histories. To quote the **main thread’s latest completed reply**, use the quote button and edit the draft before sending.
 3. **Save a decision for next time.** Click **摘录为记忆** (Save as memory) under a reply, or open **记忆** (Memory) and add a note. For example, save “Chinese above English” under **本项目** (This project) for Xiaolan. Use **跨项目** (Across projects) for preferences that apply to the same role throughout this environment. A project note takes precedence over a shared note with the same key.
 
-If a request needs approval, click **进入原对话** (Open original thread) to handle it in T3. To interrupt a running turn, click **停止当前回合** (Stop current turn) in that pane. Closing the panel leaves running tasks active.
+If a request needs approval, click **在 T3 打开** (Open original thread) to handle it in T3. To interrupt a running turn, click **停止当前回合** (Stop current turn) in that pane. Closing the panel leaves running tasks active.
 
 <details>
 <summary>Explore the other three layouts</summary>
@@ -67,11 +69,11 @@ If a request needs approval, click **进入原对话** (Open original thread) to
 
 - **Before sending**, click the brain icon to inspect the role instructions and recalled memories. Role instructions accompany each message. You can turn off memory for the conversation. If switching provider instances prompts you to start a new chat, that chat starts with memory off and leaves the previous history and draft behind.
 - **After sending**, T3 retains the thread history. Forgetting a memory leaves earlier messages intact. Keep passwords, API keys, and other secrets out of role profiles.
-- **When moving between clients**, use `SOUL.md` and `MEMORY.md` to transfer profiles and memories manually. The v1.1.0 panel uses client-side local storage. CLI roles live under `~/.bot/roles` by default. The two stores don’t sync automatically. See [Local data and permissions](SECURITY.md).
+- **When moving between clients**, export important profiles and memories first. Local panel data and legacy CLI Markdown files stay separate by default. You can [connect both interfaces to a local archive](docs/ARCHIVE.md). Starting the migration makes the old panel data read-only across that environment. Connect each project separately. See [Local data and permissions](SECURITY.md).
 
 ## Try the CLI offline
 
-Use **Node.js 24.2 or later**. Download the [full source archive](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.1.0/bot-1.1.0.zip) and enter the extracted `bot` folder, or run these commands from the repository root. The demos use fictional data and require no dependency installation, T3 account, or API key.
+Use **Node.js 24.2 or later**. Download the [full source archive](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.2.0/bot-1.2.0.zip) and enter the extracted `bot` folder, or run these commands from the repository root. The demos use fictional data and require no dependency installation, T3 account, or API key.
 
 ```powershell
 node src/bot.mjs --version
@@ -109,7 +111,7 @@ The following guides are in Chinese.
 | Record a task in a separate data directory and inspect its progress and acceptance evidence | [Task records](docs/dynamic-dev/TASKS.md) · [Task dashboard](docs/dynamic-dev/PILOT.md) |
 | Install local commands or migrate an existing `dynamic-dev` database | [Installation](docs/dynamic-dev/INSTALL.md) · [Rollback](docs/dynamic-dev/ROLLBACK.md) |
 
-For a standalone live task dashboard, download the [Windows x64 portable package](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.1.0/bot-1.1.0-win-x64.zip). It includes the compiled dashboard, which requires .NET Framework and WebView2 Runtime. Use one task database to coordinate writes to a given project.
+For a standalone live task dashboard, download the [Windows x64 portable package](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.2.0/bot-1.2.0-win-x64.zip). It includes the compiled dashboard, which requires .NET Framework and WebView2 Runtime. Use one task database to coordinate writes to a given project.
 
 ## Development and testing
 

@@ -1,0 +1,676 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 4bc5119c0..e5f3bad9b 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -116,6 +116,7 @@ import {
+   useComposerSendHeld,
+ } from "./chat/preparingComposerImages";
+ import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
++import { SidebarUsageSource } from "./sidebar/usage/target";
+ import { useWorktreeSetup } from "./chat/useWorktreeSetup";
+ import {
+   runStateSelector,
+@@ -4886,6 +4887,27 @@ export default function ChatView(props: ChatViewProps) {
+           </ThreadFindCanvas>
+         </div>
+ 
++        {!embedded && !poppedOut && activeProject ? (
++          <SidebarUsageSource
++            threadKey={routeThreadKey}
++            environmentId={environmentId}
++            projectId={activeProject.id}
++            projectName={activeProject.title}
++            threadId={serverThreadId ?? null}
++            instanceId={activeProviderInstanceId}
++            model={
++              activeUsageModel ??
++              (activeProjectDefaultModelSelection?.instanceId === activeProviderInstanceId
++                ? activeProjectDefaultModelSelection.model
++                : null)
++            }
++            turns={
++              serverProjection?.thread.id === serverThreadId
++                ? (serverProjection?.providerTurns ?? null)
++                : null
++            }
++          />
++        ) : null}
+         {embedded ? null : (
+           <ChatTerminalDrawers
+             activeThreadKey={activeThreadKey}
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index a07e9deca..629e25cf6 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -272,6 +272,7 @@ import {
+   useSidebarOutlines,
+ } from "./sidebar/SidebarThreadGroup";
+ import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
++import { SidebarAgents } from "./sidebar/agents/SidebarAgents";
+ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
+ import { onNavigationBlocked } from "../lib/navigationBlockers";
+ import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
+@@ -1691,13 +1692,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     return mapping;
+   })();
+ 
+-  const navigateToThread = (threadRef: ScopedThreadRef, state?: HistoryState) => {
++  const prepareThreadNavigation = useStableCallback(() => {
+     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
+       clearSelection();
+     }
+     if (isMobile) {
+       setOpenMobile(false);
+     }
++  });
++  const navigateToThread = (threadRef: ScopedThreadRef, state?: HistoryState) => {
++    prepareThreadNavigation();
+     return router.navigate({
+       to: "/$environmentId/$threadId",
+       params: buildThreadRouteParams(threadRef),
+@@ -3861,6 +3865,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+             ) : null}
+           </SidebarGroup>
+         }
++        panel={
++          routeThreadRef && (
++            <SidebarAgents
++              searching={!showThreadList}
++              threadRef={routeThreadRef}
++              beforeNavigate={prepareThreadNavigation}
++            />
++          )
++        }
+       >
+         <SidebarGroup className="flex-1" role="presentation">
+           {showRecentSearches ? (
+diff --git a/apps/web/src/components/chat/ThreadSubagentsPanel.tsx b/apps/web/src/components/chat/ThreadSubagentsPanel.tsx
+index 4ea0001aa..9f664b38e 100644
+--- a/apps/web/src/components/chat/ThreadSubagentsPanel.tsx
++++ b/apps/web/src/components/chat/ThreadSubagentsPanel.tsx
+@@ -298,7 +298,16 @@ function SubagentRowLayout(props: {
+   return (
+     <div
+       data-subagent-panel-row={props.rowId}
+-      className={ROW_CLASS}
++      tabIndex={props.rowId?.startsWith("subagent:") ? -1 : undefined}
++      onFocus={(event) => {
++        if (event.target === event.currentTarget) {
++          event.currentTarget.scrollIntoView({ block: "nearest" });
++        }
++      }}
++      className={cn(
++        ROW_CLASS,
++        "focus:bg-accent focus:outline-hidden focus:ring-1 focus:ring-inset focus:ring-ring",
++      )}
+       style={{ paddingLeft: `${0.5 + clampedDepth * 1.25}rem` }}
+     >
+       {props.rail ? (
+diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
+index 504f586aa..9d75bd977 100644
+--- a/apps/web/src/components/sidebar/SidebarChrome.tsx
++++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
+@@ -41,6 +41,7 @@ import { IssueGlyph } from "../issue/issuePresentation";
+ import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+ import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
+ import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
++import { SidebarUsage } from "./usage/SidebarUsage";
+ import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
+ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
+ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
+@@ -352,6 +353,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+         <SidebarProviderUpdatePill />
+         <SidebarUpdateArchitectureWarning />
+       </div>
++      <SidebarUsage />
+       <div className={cn(isElectron && "drag-region")}>
+         <SidebarUtilityMenu />
+       </div>
+diff --git a/apps/web/src/components/ui/sidebar.tsx b/apps/web/src/components/ui/sidebar.tsx
+index b29b15f70..f65d2a44b 100644
+--- a/apps/web/src/components/ui/sidebar.tsx
++++ b/apps/web/src/components/ui/sidebar.tsx
+@@ -817,13 +817,17 @@ function SidebarFooter({ className, ...props }: React.ComponentProps<"div">) {
+ function SidebarContent({
+   className,
+   fixedHeader,
++  panel,
+   ...props
+ }: React.ComponentProps<"div"> & {
+   fixedHeader?: React.ReactNode;
++  /** A sibling marked data-sidebar="detail" takes the list's space without unmounting it. */
++  panel?: React.ReactNode;
+ }) {
+   return (
+     <>
+       {fixedHeader ? <div className="w-full shrink-0">{fixedHeader}</div> : null}
++      {panel}
+       <ScrollArea
+         hideScrollbars
+         scrollFade
+@@ -831,7 +835,7 @@ function SidebarContent({
+         // Rows provide keyboard access; exclude the viewport from tab order to flatten VoiceOver's WebKit
+         // interaction boundary.
+         viewportTabIndex={-1}
+-        className="h-auto min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:[--fade-size:0.75rem]"
++        className="h-auto min-h-0 flex-1 [[data-sidebar=detail]+&]:hidden [&>[data-slot=scroll-area-viewport]]:[--fade-size:0.75rem]"
+       >
+         {/* overflow-x-clip: touch hit areas (Button's 44px ::after) at the right edge must not give the list a sideways scroll. */}
+         <div
+diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
+index 5c8083c38..ae7b0418e 100644
+--- a/apps/web/src/i18n/translations/de.json
++++ b/apps/web/src/i18n/translations/de.json
+@@ -13174,5 +13174,41 @@
+   "bd119eaca90fe559": ["Abgemeldet werden: ", ["clients"], "."],
+   "33a463528e3f883a": "Auch unbenutzte Kopplungslinks funktionieren dann nicht mehr.",
+   "bac62ec12d456c64": "Mit jeder Sitzung starten",
+-  "18865b1ff5d8d40d": "Sonst starten Agenten ihn, sobald sie zum ersten Mal eines seiner Tools nutzen. Schalte das für Server ein, die Dateien überwachen oder einen Port öffnen."
++  "18865b1ff5d8d40d": "Sonst starten Agenten ihn, sobald sie zum ersten Mal eines seiner Tools nutzen. Schalte das für Server ein, die Dateien überwachen oder einen Port öffnen.",
++  "1a70a115eaf92302": "Implementierungsagent",
++  "57a3fc414db4922a": "Prüfagent",
++  "79004128fa1a911c": "Rechercheagent",
++  "e36bd85e54d82a30": "Designagent",
++  "7a1443a7b958533a": "Testagent",
++  "4f73bb754f116319": "Hauptagent",
++  "f4dc6a1c44f6e1a7": "Beauftragter Agent",
++  "4195e2a4bd58731a": "Unteragenten suchen…",
++  "0f6004aa41ca2eb8": "Unteragenten filtern",
++  "bd3a972e0a874d99": "Alle",
++  "4be8195d40df1a85": "Keine aktiven Unteragenten",
++  "d40f59715b3d3c11": "Zurück zu Chats",
++  "f630cdf34ca55d57": "Unvollständige Daten",
++  "a4f5dcf3aeefec60": "Zugriff auf Nutzung erforderlich",
++  "19690936c8516362": "Limits konnten nicht aktualisiert werden",
++  "24842a39a0074c09": "Kontingent nicht verfügbar",
++  "64f0da8bc87ac00c": "Modellnutzung",
++  "5fd6cb7fd2b0884d": "Projekt gesamt",
++  "b4da944378d1abd8": "Chat + Unteragenten",
++  "36b4a575db56e818": "Übrig · Woche",
++  "988ac43641847779": "Übrig · 5 Std.",
++  "10d3b44c02b6c656": "Übrig · Monat",
++  "2d2a7115fac41d60": "Sitzung übrig",
++  "f5fbdebd9d0cfc73": "Übrig",
++  "2471decd34c62ee0": "Abolimits",
++  "876e6101925f2a9d": "Warten auf neues Limit",
++  "070eb7485f679cb5": "Zurückgesetzt am",
++  "086ceeae6bfb8c07": "Letzte verfügbare Daten",
++  "84f46bbfb6d142e3": "Eingabe",
++  "b7665a4d8f0b5841": "Nur dieser Chat",
++  "617bb654c173878f": "Die Projektsumme umfasst den aktuellen und archivierte Chats.",
++  "b7aab3ed65ec3a78": "Chats werden gezählt…",
++  "16e0f3a26a414052": "≈ Schätzung bis zum Ende des Durchgangs.",
++  "6b3581159feef78e": "≥ Nur gemeldete Tokens. Einige Werte fehlen.",
++  "944e31a920ab7f14": "Geprüft",
++  "1b696898f6faa439": "Nutzung anzeigen"
+ }
+diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
+index 791cc3e25..6da2f68fb 100644
+--- a/apps/web/src/i18n/translations/en.json
++++ b/apps/web/src/i18n/translations/en.json
+@@ -12386,5 +12386,41 @@
+   "bd119eaca90fe559": ["This signs out: ", ["clients"], "."],
+   "33a463528e3f883a": "Unused pairing links stop working too.",
+   "bac62ec12d456c64": "Start with every session",
+-  "18865b1ff5d8d40d": "Agents otherwise start it when they first use one of its tools. Turn this on for a server that watches files or opens a port."
++  "18865b1ff5d8d40d": "Agents otherwise start it when they first use one of its tools. Turn this on for a server that watches files or opens a port.",
++  "1a70a115eaf92302": "Implementation agent",
++  "57a3fc414db4922a": "Review agent",
++  "79004128fa1a911c": "Research agent",
++  "e36bd85e54d82a30": "Design agent",
++  "7a1443a7b958533a": "Test agent",
++  "4f73bb754f116319": "Main agent",
++  "f4dc6a1c44f6e1a7": "Delegated agent",
++  "4195e2a4bd58731a": "Search subagents…",
++  "0f6004aa41ca2eb8": "Filter subagents",
++  "bd3a972e0a874d99": "All",
++  "4be8195d40df1a85": "No active subagents",
++  "d40f59715b3d3c11": "Back to threads",
++  "f630cdf34ca55d57": "Partial data",
++  "a4f5dcf3aeefec60": "Usage access required",
++  "19690936c8516362": "Could not refresh limits",
++  "24842a39a0074c09": "Quota unavailable",
++  "64f0da8bc87ac00c": "Model usage",
++  "5fd6cb7fd2b0884d": "Project total",
++  "b4da944378d1abd8": "Thread + subagents",
++  "36b4a575db56e818": "Week left",
++  "988ac43641847779": "5h left",
++  "10d3b44c02b6c656": "Month left",
++  "2d2a7115fac41d60": "Session left",
++  "f5fbdebd9d0cfc73": "Left",
++  "2471decd34c62ee0": "Subscription limits",
++  "876e6101925f2a9d": "Waiting for an updated limit",
++  "070eb7485f679cb5": "Resets",
++  "086ceeae6bfb8c07": "Showing the last available data",
++  "84f46bbfb6d142e3": "Input",
++  "b7665a4d8f0b5841": "Thread only",
++  "617bb654c173878f": "Project tokens include the current thread and archived threads.",
++  "b7aab3ed65ec3a78": "Counting threads…",
++  "16e0f3a26a414052": "≈ Live estimate. T3 reconciles it when the turn ends.",
++  "6b3581159feef78e": "≥ Only reported tokens are counted. Some usage is missing.",
++  "944e31a920ab7f14": "Checked",
++  "1b696898f6faa439": "View usage"
+ }
+diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
+index 97860f52f..4eac67d7a 100644
+--- a/apps/web/src/i18n/translations/es.json
++++ b/apps/web/src/i18n/translations/es.json
+@@ -12920,5 +12920,41 @@
+   "bd119eaca90fe559": ["Se cerrará la sesión de: ", ["clients"], "."],
+   "33a463528e3f883a": "Los enlaces de emparejamiento sin usar también dejan de funcionar.",
+   "bac62ec12d456c64": "Iniciar con cada sesión",
+-  "18865b1ff5d8d40d": "Si no, los agentes lo inician la primera vez que usan una de sus herramientas. Actívalo para un servidor que vigile archivos o abra un puerto."
++  "18865b1ff5d8d40d": "Si no, los agentes lo inician la primera vez que usan una de sus herramientas. Actívalo para un servidor que vigile archivos o abra un puerto.",
++  "1a70a115eaf92302": "Agente de implementación",
++  "57a3fc414db4922a": "Agente de revisión",
++  "79004128fa1a911c": "Agente de investigación",
++  "e36bd85e54d82a30": "Agente de diseño",
++  "7a1443a7b958533a": "Agente de pruebas",
++  "4f73bb754f116319": "Agente principal",
++  "f4dc6a1c44f6e1a7": "Agente delegado",
++  "4195e2a4bd58731a": "Buscar subagentes…",
++  "0f6004aa41ca2eb8": "Filtrar subagentes",
++  "bd3a972e0a874d99": "Todos",
++  "4be8195d40df1a85": "No hay subagentes activos",
++  "d40f59715b3d3c11": "Volver a los hilos",
++  "f630cdf34ca55d57": "Datos parciales",
++  "a4f5dcf3aeefec60": "Se necesita acceso al uso",
++  "19690936c8516362": "No se pudieron actualizar los límites",
++  "24842a39a0074c09": "Cuota no disponible",
++  "64f0da8bc87ac00c": "Uso del modelo",
++  "5fd6cb7fd2b0884d": "Total del proyecto",
++  "b4da944378d1abd8": "Hilo + subagentes",
++  "36b4a575db56e818": "Queda · semana",
++  "988ac43641847779": "Queda · 5 h",
++  "10d3b44c02b6c656": "Queda · mes",
++  "2d2a7115fac41d60": "Queda · sesión",
++  "f5fbdebd9d0cfc73": "Disponible",
++  "2471decd34c62ee0": "Límites de suscripción",
++  "876e6101925f2a9d": "Esperando un límite actualizado",
++  "070eb7485f679cb5": "Se restablece",
++  "086ceeae6bfb8c07": "Se muestran los últimos datos disponibles",
++  "84f46bbfb6d142e3": "Entrada",
++  "b7665a4d8f0b5841": "Solo el hilo",
++  "617bb654c173878f": "El total del proyecto incluye el hilo actual y los archivados.",
++  "b7aab3ed65ec3a78": "Contando hilos…",
++  "16e0f3a26a414052": "≈ Estimación en vivo hasta que termine el turno.",
++  "6b3581159feef78e": "≥ Solo se cuentan los tokens informados. Faltan algunos datos.",
++  "944e31a920ab7f14": "Última consulta",
++  "1b696898f6faa439": "Ver uso"
+ }
+diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
+index 247526b9f..aefa6e6af 100644
+--- a/apps/web/src/i18n/translations/fr.json
++++ b/apps/web/src/i18n/translations/fr.json
+@@ -12979,5 +12979,41 @@
+   "bd119eaca90fe559": ["Seront déconnectés : ", ["clients"], "."],
+   "33a463528e3f883a": "Les liens d’appairage non utilisés cessent aussi de fonctionner.",
+   "bac62ec12d456c64": "Démarrer à chaque session",
+-  "18865b1ff5d8d40d": "Sinon, les agents le démarrent à la première utilisation d’un de ses outils. Activez cette option pour un serveur qui surveille des fichiers ou ouvre un port."
++  "18865b1ff5d8d40d": "Sinon, les agents le démarrent à la première utilisation d’un de ses outils. Activez cette option pour un serveur qui surveille des fichiers ou ouvre un port.",
++  "1a70a115eaf92302": "Agent de développement",
++  "57a3fc414db4922a": "Agent de revue",
++  "79004128fa1a911c": "Agent de recherche",
++  "e36bd85e54d82a30": "Agent de conception",
++  "7a1443a7b958533a": "Agent de test",
++  "4f73bb754f116319": "Agent principal",
++  "f4dc6a1c44f6e1a7": "Agent délégué",
++  "4195e2a4bd58731a": "Rechercher des sous-agents…",
++  "0f6004aa41ca2eb8": "Filtrer les sous-agents",
++  "bd3a972e0a874d99": "Tous",
++  "4be8195d40df1a85": "Aucun sous-agent actif",
++  "d40f59715b3d3c11": "Retour aux fils",
++  "f630cdf34ca55d57": "Données partielles",
++  "a4f5dcf3aeefec60": "Accès à l’utilisation requis",
++  "19690936c8516362": "Actualisation des limites impossible",
++  "24842a39a0074c09": "Quota indisponible",
++  "64f0da8bc87ac00c": "Utilisation du modèle",
++  "5fd6cb7fd2b0884d": "Total du projet",
++  "b4da944378d1abd8": "Fil + sous-agents",
++  "36b4a575db56e818": "Reste · semaine",
++  "988ac43641847779": "Reste · 5 h",
++  "10d3b44c02b6c656": "Reste · mois",
++  "2d2a7115fac41d60": "Reste · session",
++  "f5fbdebd9d0cfc73": "Restant",
++  "2471decd34c62ee0": "Limites de l’abonnement",
++  "876e6101925f2a9d": "En attente de la nouvelle limite",
++  "070eb7485f679cb5": "Réinitialisation",
++  "086ceeae6bfb8c07": "Dernières données disponibles",
++  "84f46bbfb6d142e3": "Entrée",
++  "b7665a4d8f0b5841": "Fil seul",
++  "617bb654c173878f": "Le total du projet inclut la discussion en cours et les discussions archivées.",
++  "b7aab3ed65ec3a78": "Comptage des discussions…",
++  "16e0f3a26a414052": "≈ Estimation en direct ajustée à la fin du tour.",
++  "6b3581159feef78e": "≥ Seuls les tokens déclarés sont comptés. Des données manquent.",
++  "944e31a920ab7f14": "Vérification",
++  "1b696898f6faa439": "Voir l’utilisation"
+ }
+diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
+index fc2551436..9fce26bec 100644
+--- a/apps/web/src/i18n/translations/ja.json
++++ b/apps/web/src/i18n/translations/ja.json
+@@ -13002,5 +13002,41 @@
+   "bd119eaca90fe559": ["サインアウトされるクライアント: ", ["clients"], "。"],
+   "33a463528e3f883a": "未使用のペアリングリンクも使えなくなります。",
+   "bac62ec12d456c64": "セッションごとに起動",
+-  "18865b1ff5d8d40d": "オフの場合、エージェントがツールを初めて使うときに起動します。ファイルを監視するサーバーやポートを開くサーバーではオンにしてください。"
++  "18865b1ff5d8d40d": "オフの場合、エージェントがツールを初めて使うときに起動します。ファイルを監視するサーバーやポートを開くサーバーではオンにしてください。",
++  "1a70a115eaf92302": "実装エージェント",
++  "57a3fc414db4922a": "レビューエージェント",
++  "79004128fa1a911c": "調査エージェント",
++  "e36bd85e54d82a30": "設計エージェント",
++  "7a1443a7b958533a": "テストエージェント",
++  "4f73bb754f116319": "メインエージェント",
++  "f4dc6a1c44f6e1a7": "委任先のエージェント",
++  "4195e2a4bd58731a": "サブエージェントを検索…",
++  "0f6004aa41ca2eb8": "サブエージェントを絞り込む",
++  "bd3a972e0a874d99": "すべて",
++  "4be8195d40df1a85": "稼働中のサブエージェントはありません",
++  "d40f59715b3d3c11": "スレッドに戻る",
++  "f630cdf34ca55d57": "一部のデータのみ",
++  "a4f5dcf3aeefec60": "使用状況へのアクセスが必要です",
++  "19690936c8516362": "上限を更新できませんでした",
++  "24842a39a0074c09": "残量を取得できません",
++  "64f0da8bc87ac00c": "モデルの使用量",
++  "5fd6cb7fd2b0884d": "プロジェクト合計",
++  "b4da944378d1abd8": "会話＋サブエージェント",
++  "36b4a575db56e818": "週間の残り",
++  "988ac43641847779": "5 時間の残り",
++  "10d3b44c02b6c656": "月間の残り",
++  "2d2a7115fac41d60": "セッションの残り",
++  "f5fbdebd9d0cfc73": "残り",
++  "2471decd34c62ee0": "サブスクリプションの上限",
++  "876e6101925f2a9d": "上限の更新待ち",
++  "070eb7485f679cb5": "リセット",
++  "086ceeae6bfb8c07": "前回取得したデータを表示中",
++  "84f46bbfb6d142e3": "入力",
++  "b7665a4d8f0b5841": "この会話のみ",
++  "617bb654c173878f": "合計には現在のスレッドとアーカイブ済みのスレッドが含まれます。",
++  "b7aab3ed65ec3a78": "スレッドを集計中…",
++  "16e0f3a26a414052": "≈ は推定値です。ターン終了後に更新されます。",
++  "6b3581159feef78e": "≥ は報告された分の合計です。一部の使用量が不明です。",
++  "944e31a920ab7f14": "確認日時",
++  "1b696898f6faa439": "使用量を見る"
+ }
+diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
+index 1510ff9a0..d7661f34f 100644
+--- a/apps/web/src/i18n/translations/ko.json
++++ b/apps/web/src/i18n/translations/ko.json
+@@ -12160,5 +12160,41 @@
+   "bd119eaca90fe559": ["로그아웃되는 클라이언트: ", ["clients"], "."],
+   "33a463528e3f883a": "사용하지 않은 페어링 링크도 더 이상 작동하지 않습니다.",
+   "bac62ec12d456c64": "모든 세션에서 시작",
+-  "18865b1ff5d8d40d": "끄면 에이전트가 서버의 도구를 처음 사용할 때 시작합니다. 파일을 감시하거나 포트를 여는 서버라면 켜세요."
++  "18865b1ff5d8d40d": "끄면 에이전트가 서버의 도구를 처음 사용할 때 시작합니다. 파일을 감시하거나 포트를 여는 서버라면 켜세요.",
++  "1a70a115eaf92302": "구현 에이전트",
++  "57a3fc414db4922a": "검토 에이전트",
++  "79004128fa1a911c": "조사 에이전트",
++  "e36bd85e54d82a30": "디자인 에이전트",
++  "7a1443a7b958533a": "테스트 에이전트",
++  "4f73bb754f116319": "기본 에이전트",
++  "f4dc6a1c44f6e1a7": "위임받은 에이전트",
++  "4195e2a4bd58731a": "하위 에이전트 검색…",
++  "0f6004aa41ca2eb8": "하위 에이전트 필터링",
++  "bd3a972e0a874d99": "전체",
++  "4be8195d40df1a85": "활성 하위 에이전트가 없습니다",
++  "d40f59715b3d3c11": "스레드로 돌아가기",
++  "f630cdf34ca55d57": "일부 데이터만 표시",
++  "a4f5dcf3aeefec60": "사용량 접근 권한 필요",
++  "19690936c8516362": "한도를 새로 고칠 수 없음",
++  "24842a39a0074c09": "한도 정보 없음",
++  "64f0da8bc87ac00c": "모델 사용량",
++  "5fd6cb7fd2b0884d": "프로젝트 합계",
++  "b4da944378d1abd8": "대화 + 하위 에이전트",
++  "36b4a575db56e818": "주간 잔여",
++  "988ac43641847779": "5시간 잔여",
++  "10d3b44c02b6c656": "월간 잔여",
++  "2d2a7115fac41d60": "세션 잔여",
++  "f5fbdebd9d0cfc73": "잔여",
++  "2471decd34c62ee0": "구독 한도",
++  "876e6101925f2a9d": "한도 갱신 대기 중",
++  "070eb7485f679cb5": "초기화",
++  "086ceeae6bfb8c07": "최근 사용 가능한 데이터 표시 중",
++  "84f46bbfb6d142e3": "입력",
++  "b7665a4d8f0b5841": "현재 대화만",
++  "617bb654c173878f": "프로젝트 합계에는 현재 대화와 보관된 대화가 포함됩니다.",
++  "b7aab3ed65ec3a78": "대화 집계 중…",
++  "16e0f3a26a414052": "≈ 실시간 추정치이며 턴이 끝나면 갱신됩니다.",
++  "6b3581159feef78e": "≥ 보고된 토큰만 포함하며 일부 사용량이 누락되었습니다.",
++  "944e31a920ab7f14": "확인 시각",
++  "1b696898f6faa439": "사용량 보기"
+ }
+diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
+index 5b4c768a3..7ff6a0221 100644
+--- a/apps/web/src/i18n/translations/pl.json
++++ b/apps/web/src/i18n/translations/pl.json
+@@ -13707,5 +13707,41 @@
+   "bd119eaca90fe559": ["Zostaną wylogowani: ", ["clients"], "."],
+   "33a463528e3f883a": "Nieużyte linki parowania też przestaną działać.",
+   "bac62ec12d456c64": "Uruchamiaj z każdą sesją",
+-  "18865b1ff5d8d40d": "W przeciwnym razie agenci uruchamiają go przy pierwszym użyciu jednego z jego narzędzi. Włącz dla serwera, który obserwuje pliki lub otwiera port."
++  "18865b1ff5d8d40d": "W przeciwnym razie agenci uruchamiają go przy pierwszym użyciu jednego z jego narzędzi. Włącz dla serwera, który obserwuje pliki lub otwiera port.",
++  "1a70a115eaf92302": "Agent implementacji",
++  "57a3fc414db4922a": "Agent recenzujący",
++  "79004128fa1a911c": "Agent badawczy",
++  "e36bd85e54d82a30": "Agent projektujący",
++  "7a1443a7b958533a": "Agent testujący",
++  "4f73bb754f116319": "Główny agent",
++  "f4dc6a1c44f6e1a7": "Oddelegowany agent",
++  "4195e2a4bd58731a": "Szukaj podagentów…",
++  "0f6004aa41ca2eb8": "Filtruj podagentów",
++  "bd3a972e0a874d99": "Wszyscy",
++  "4be8195d40df1a85": "Brak aktywnych podagentów",
++  "d40f59715b3d3c11": "Wróć do wątków",
++  "f630cdf34ca55d57": "Niepełne dane",
++  "a4f5dcf3aeefec60": "Wymagany dostęp do użycia",
++  "19690936c8516362": "Nie udało się odświeżyć limitów",
++  "24842a39a0074c09": "Limit niedostępny",
++  "64f0da8bc87ac00c": "Użycie modelu",
++  "5fd6cb7fd2b0884d": "Cały projekt",
++  "b4da944378d1abd8": "Wątek + podagenci",
++  "36b4a575db56e818": "Tydzień · zostało",
++  "988ac43641847779": "Pozostało · 5 h",
++  "10d3b44c02b6c656": "Miesiąc · zostało",
++  "2d2a7115fac41d60": "Sesja · zostało",
++  "f5fbdebd9d0cfc73": "Pozostało",
++  "2471decd34c62ee0": "Limity subskrypcji",
++  "876e6101925f2a9d": "Oczekiwanie na aktualizację limitu",
++  "070eb7485f679cb5": "Odnowienie",
++  "086ceeae6bfb8c07": "Ostatnie dostępne dane",
++  "84f46bbfb6d142e3": "Wejście",
++  "b7665a4d8f0b5841": "Tylko ten wątek",
++  "617bb654c173878f": "Suma projektu obejmuje bieżący wątek i wątki zarchiwizowane.",
++  "b7aab3ed65ec3a78": "Liczenie wątków…",
++  "16e0f3a26a414052": "≈ Szacunek na żywo do końca tury.",
++  "6b3581159feef78e": "≥ Uwzględniono tylko zgłoszone tokeny. Brakuje części danych.",
++  "944e31a920ab7f14": "Sprawdzono",
++  "1b696898f6faa439": "Pokaż użycie"
+ }
+diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
+index 9ef292fb8..dc13b9be5 100644
+--- a/apps/web/src/i18n/translations/pt-BR.json
++++ b/apps/web/src/i18n/translations/pt-BR.json
+@@ -12880,5 +12880,41 @@
+   "bd119eaca90fe559": ["Serão desconectados: ", ["clients"], "."],
+   "33a463528e3f883a": "Os links de pareamento não usados também deixam de funcionar.",
+   "bac62ec12d456c64": "Iniciar a cada sessão",
+-  "18865b1ff5d8d40d": "Caso contrário, os agentes o iniciam ao usar uma das ferramentas dele pela primeira vez. Ative para um servidor que monitora arquivos ou abre uma porta."
++  "18865b1ff5d8d40d": "Caso contrário, os agentes o iniciam ao usar uma das ferramentas dele pela primeira vez. Ative para um servidor que monitora arquivos ou abre uma porta.",
++  "1a70a115eaf92302": "Agente de implementação",
++  "57a3fc414db4922a": "Agente de revisão",
++  "79004128fa1a911c": "Agente de pesquisa",
++  "e36bd85e54d82a30": "Agente de design",
++  "7a1443a7b958533a": "Agente de testes",
++  "4f73bb754f116319": "Agente principal",
++  "f4dc6a1c44f6e1a7": "Agente delegado",
++  "4195e2a4bd58731a": "Buscar subagentes…",
++  "0f6004aa41ca2eb8": "Filtrar subagentes",
++  "bd3a972e0a874d99": "Todos",
++  "4be8195d40df1a85": "Nenhum subagente ativo",
++  "d40f59715b3d3c11": "Voltar às conversas",
++  "f630cdf34ca55d57": "Dados parciais",
++  "a4f5dcf3aeefec60": "É preciso permitir acesso ao uso",
++  "19690936c8516362": "Não foi possível atualizar os limites",
++  "24842a39a0074c09": "Cota indisponível",
++  "64f0da8bc87ac00c": "Uso do modelo",
++  "5fd6cb7fd2b0884d": "Total do projeto",
++  "b4da944378d1abd8": "Conversa + subagentes",
++  "36b4a575db56e818": "Resta · semana",
++  "988ac43641847779": "Resta · 5 h",
++  "10d3b44c02b6c656": "Resta · mês",
++  "2d2a7115fac41d60": "Resta · sessão",
++  "f5fbdebd9d0cfc73": "Restante",
++  "2471decd34c62ee0": "Limites da assinatura",
++  "876e6101925f2a9d": "Aguardando atualização do limite",
++  "070eb7485f679cb5": "Redefinição",
++  "086ceeae6bfb8c07": "Exibindo os últimos dados disponíveis",
++  "84f46bbfb6d142e3": "Entrada",
++  "b7665a4d8f0b5841": "Só esta conversa",
++  "617bb654c173878f": "O total do projeto inclui a conversa atual e as arquivadas.",
++  "b7aab3ed65ec3a78": "Contando conversas…",
++  "16e0f3a26a414052": "≈ Estimativa ao vivo ajustada ao fim do turno.",
++  "6b3581159feef78e": "≥ Apenas os tokens informados foram contados. Faltam dados.",
++  "944e31a920ab7f14": "Verificado",
++  "1b696898f6faa439": "Ver uso"
+ }
+diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
+index 89889f8d8..ac826e7d5 100644
+--- a/apps/web/src/i18n/translations/ru.json
++++ b/apps/web/src/i18n/translations/ru.json
+@@ -13648,5 +13648,41 @@
+   "bd119eaca90fe559": ["Будет выполнен выход: ", ["clients"], "."],
+   "33a463528e3f883a": "Неиспользованные ссылки для сопряжения тоже перестанут работать.",
+   "bac62ec12d456c64": "Запускать при каждом сеансе",
+-  "18865b1ff5d8d40d": "Иначе агенты запускают его при первом использовании одного из его инструментов. Включите для сервера, который следит за файлами или открывает порт."
++  "18865b1ff5d8d40d": "Иначе агенты запускают его при первом использовании одного из его инструментов. Включите для сервера, который следит за файлами или открывает порт.",
++  "1a70a115eaf92302": "Агент разработки",
++  "57a3fc414db4922a": "Агент проверки",
++  "79004128fa1a911c": "Агент исследования",
++  "e36bd85e54d82a30": "Агент проектирования",
++  "7a1443a7b958533a": "Агент тестирования",
++  "4f73bb754f116319": "Основной агент",
++  "f4dc6a1c44f6e1a7": "Назначенный агент",
++  "4195e2a4bd58731a": "Искать субагентов…",
++  "0f6004aa41ca2eb8": "Фильтр субагентов",
++  "bd3a972e0a874d99": "Все",
++  "4be8195d40df1a85": "Нет активных субагентов",
++  "d40f59715b3d3c11": "К чатам",
++  "f630cdf34ca55d57": "Неполные данные",
++  "a4f5dcf3aeefec60": "Нужен доступ к статистике",
++  "19690936c8516362": "Не удалось обновить лимиты",
++  "24842a39a0074c09": "Нет данных о лимите",
++  "64f0da8bc87ac00c": "Использование модели",
++  "5fd6cb7fd2b0884d": "Весь проект",
++  "b4da944378d1abd8": "Чат + субагенты",
++  "36b4a575db56e818": "За неделю",
++  "988ac43641847779": "Осталось · 5 ч",
++  "10d3b44c02b6c656": "За месяц",
++  "2d2a7115fac41d60": "За сеанс",
++  "f5fbdebd9d0cfc73": "Остаток",
++  "2471decd34c62ee0": "Лимиты подписки",
++  "876e6101925f2a9d": "Ожидание обновления лимита",
++  "070eb7485f679cb5": "Сброс",
++  "086ceeae6bfb8c07": "Показаны последние доступные данные",
++  "84f46bbfb6d142e3": "Ввод",
++  "b7665a4d8f0b5841": "Только этот чат",
++  "617bb654c173878f": "Итог проекта включает текущую беседу и архивные беседы.",
++  "b7aab3ed65ec3a78": "Подсчёт бесед…",
++  "16e0f3a26a414052": "≈ Приблизительно до завершения хода.",
++  "6b3581159feef78e": "≥ Учтены только переданные токены. Часть данных отсутствует.",
++  "944e31a920ab7f14": "Проверено",
++  "1b696898f6faa439": "Статистика"
+ }
+diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
+index 4ba4d6edd..b785d754e 100644
+--- a/apps/web/src/i18n/translations/sv.json
++++ b/apps/web/src/i18n/translations/sv.json
+@@ -12660,5 +12660,41 @@
+   "bd119eaca90fe559": ["Loggas ut: ", ["clients"], "."],
+   "33a463528e3f883a": "Oanvända parkopplingslänkar slutar också fungera.",
+   "bac62ec12d456c64": "Starta med varje session",
+-  "18865b1ff5d8d40d": "Annars startar agenterna den första gången de använder ett av dess verktyg. Slå på det för en server som bevakar filer eller öppnar en port."
++  "18865b1ff5d8d40d": "Annars startar agenterna den första gången de använder ett av dess verktyg. Slå på det för en server som bevakar filer eller öppnar en port.",
++  "1a70a115eaf92302": "Implementeringsagent",
++  "57a3fc414db4922a": "Granskningsagent",
++  "79004128fa1a911c": "Researchagent",
++  "e36bd85e54d82a30": "Designagent",
++  "7a1443a7b958533a": "Testagent",
++  "4f73bb754f116319": "Huvudagent",
++  "f4dc6a1c44f6e1a7": "Delegerad agent",
++  "4195e2a4bd58731a": "Sök underagenter…",
++  "0f6004aa41ca2eb8": "Filtrera underagenter",
++  "bd3a972e0a874d99": "Alla",
++  "4be8195d40df1a85": "Inga aktiva underagenter",
++  "d40f59715b3d3c11": "Tillbaka till trådar",
++  "f630cdf34ca55d57": "Ofullständiga data",
++  "a4f5dcf3aeefec60": "Åtkomst till användning krävs",
++  "19690936c8516362": "Kunde inte uppdatera gränser",
++  "24842a39a0074c09": "Kvot saknas",
++  "64f0da8bc87ac00c": "Modellanvändning",
++  "5fd6cb7fd2b0884d": "Projekt totalt",
++  "b4da944378d1abd8": "Tråd + underagenter",
++  "36b4a575db56e818": "Kvar · vecka",
++  "988ac43641847779": "Kvar · 5 h",
++  "10d3b44c02b6c656": "Kvar · månad",
++  "2d2a7115fac41d60": "Kvar · session",
++  "f5fbdebd9d0cfc73": "Kvar",
++  "2471decd34c62ee0": "Prenumerationsgränser",
++  "876e6101925f2a9d": "Väntar på uppdaterad gräns",
++  "070eb7485f679cb5": "Återställs",
++  "086ceeae6bfb8c07": "Visar senast tillgängliga data",
++  "84f46bbfb6d142e3": "Indata",
++  "b7665a4d8f0b5841": "Endast tråden",
++  "617bb654c173878f": "Projektets summa omfattar den aktuella tråden och arkiverade trådar.",
++  "b7aab3ed65ec3a78": "Räknar trådar…",
++  "16e0f3a26a414052": "≈ Uppskattning i realtid tills turen är slut.",
++  "6b3581159feef78e": "≥ Endast rapporterade tokens räknas. Vissa data saknas.",
++  "944e31a920ab7f14": "Kontrollerad",
++  "1b696898f6faa439": "Visa användning"
+ }
+diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
+index 4b6a9ff1d..8ceffbb4a 100644
+--- a/apps/web/src/i18n/translations/zh.json
++++ b/apps/web/src/i18n/translations/zh.json
+@@ -11947,5 +11947,41 @@
+   "bd119eaca90fe559": ["将退出登录：", ["clients"], "。"],
+   "33a463528e3f883a": "未使用的配对链接也会失效。",
+   "bac62ec12d456c64": "每次会话开始时启动",
+-  "18865b1ff5d8d40d": "否则，智能体会在首次使用其工具时启动它。对于需要监视文件或打开端口的服务器，请开启此项。"
++  "18865b1ff5d8d40d": "否则，智能体会在首次使用其工具时启动它。对于需要监视文件或打开端口的服务器，请开启此项。",
++  "1a70a115eaf92302": "实现智能体",
++  "57a3fc414db4922a": "审查智能体",
++  "79004128fa1a911c": "调研智能体",
++  "e36bd85e54d82a30": "设计智能体",
++  "7a1443a7b958533a": "测试智能体",
++  "4f73bb754f116319": "主智能体",
++  "f4dc6a1c44f6e1a7": "委派智能体",
++  "4195e2a4bd58731a": "搜索子智能体…",
++  "0f6004aa41ca2eb8": "筛选子智能体",
++  "bd3a972e0a874d99": "全部",
++  "4be8195d40df1a85": "暂无活跃子智能体",
++  "d40f59715b3d3c11": "返回会话",
++  "f630cdf34ca55d57": "数据不全",
++  "a4f5dcf3aeefec60": "需要授权查看额度",
++  "19690936c8516362": "额度刷新失败",
++  "24842a39a0074c09": "暂无可用额度数据",
++  "64f0da8bc87ac00c": "模型用量",
++  "5fd6cb7fd2b0884d": "项目累计",
++  "b4da944378d1abd8": "会话＋子智能体",
++  "36b4a575db56e818": "每周剩余",
++  "988ac43641847779": "5 小时剩余",
++  "10d3b44c02b6c656": "每月剩余",
++  "2d2a7115fac41d60": "本期剩余",
++  "f5fbdebd9d0cfc73": "剩余",
++  "2471decd34c62ee0": "订阅额度",
++  "876e6101925f2a9d": "等待额度更新",
++  "070eb7485f679cb5": "重置时间",
++  "086ceeae6bfb8c07": "当前显示上次可用的数据",
++  "84f46bbfb6d142e3": "输入",
++  "b7665a4d8f0b5841": "会话本身",
++  "617bb654c173878f": "项目累计包含当前会话和已归档会话。",
++  "b7aab3ed65ec3a78": "正在统计会话…",
++  "16e0f3a26a414052": "≈ 表示实时估算，本轮结束后按 T3 上报值更新。",
++  "6b3581159feef78e": "≥ 表示仅统计已上报的 token，部分用量缺失。",
++  "944e31a920ab7f14": "上次检查",
++  "1b696898f6faa439": "查看用量"
+ }

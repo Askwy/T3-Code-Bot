@@ -22,6 +22,8 @@ const usage = `bot role · 持久化角色
 --pin 置顶，correct 可用 --unpin 取消置顶。--revision 可核对上次读到的版本。
 chat 和 recall 可用 --limit 指定条数、--budget 指定字数，默认 8 条、1800 字。
 --root 是实际项目目录。--home 是工程外的个人数据目录，默认用主目录下的 .bot。
+--binding 选择面板统一档案，也可同时传 --environment 和 --project。省略时沿用旧 Markdown。
+修改统一档案的既有角色或记忆时必须带 --revision，先用 show 或 memories 读取版本。
 --json 输出结构化结果。命令行不调用模型。项目管家继续使用原有 bot 入口。`
 
 function invalid() {
@@ -36,6 +38,7 @@ function parse(args) {
   try {
     parsed = parseArgs({ args, allowPositionals: true, strict: true, tokens: true, options: {
       home: { type: 'string' }, root: { type: 'string' }, json: { type: 'boolean' },
+      binding: { type: 'string' }, environment: { type: 'string' }, project: { type: 'string' },
       shared: { type: 'boolean' }, pin: { type: 'boolean' }, unpin: { type: 'boolean' },
       limit: { type: 'string' }, budget: { type: 'string' }, revision: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
@@ -45,6 +48,7 @@ function parse(args) {
   const { tokens, values: opts, positionals: [cmd, ...words] } = parsed
   const flags = tokens.filter(t => t.kind === 'option').map(t => t.name)
   const enabled = cmd === 'demo' ? ['json'] : ['home', 'root', 'json']
+  if (!['demo','path'].includes(cmd)) enabled.push('binding','environment','project')
   if (['remember', 'correct', 'forget', 'memories'].includes(cmd)) enabled.push('shared')
   if (['remember', 'correct'].includes(cmd)) enabled.push('pin')
   if (cmd === 'correct') enabled.push('unpin')
@@ -108,7 +112,10 @@ export async function runRoleCommand(args, readInput) {
       return console.log('人设  ' + p.soul + '\n共享  ' + p.shared + '\n本项目  ' + p.project)
     }
     if (cmd === '-') json = true
-    const data = cmd === 'demo' ? roleDemo() : runRole(cmd === '-' ? readInput('-') : request, opts)
+    const input = cmd === '-' ? readInput('-') : request
+    const bound = ['binding','environment','project'].some(k => Object.hasOwn(opts,k))
+    const data = cmd === 'demo' ? roleDemo() : bound ?
+      await (await import('./archive-cli.mjs')).runBoundRole(input, opts) : runRole(input, opts)
     console.log(json ? JSON.stringify(data, null, 2) : format(data))
   } catch (error) {
     const known = /^(?:INVALID_(?:REQUEST|ROLE|MEMORY)|ROLE_|MEMORY_)/u.test(error?.code ?? '')

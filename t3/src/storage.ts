@@ -1,4 +1,5 @@
-// Local only. This store never sees thread messages, credentials or launch instructions.
+// Local profile storage remains intact when users explicitly link an archive.
+import { connection, frozen, linked } from "./archive";
 // Each environment is one document: a role deletion or an import is one setItem.
 import {
   editMemories,
@@ -23,7 +24,7 @@ export type Persona = {
 type Profile = Omit<Persona, "revision">;
 type Layer = "shared" | "project";
 export type MemoryNote = MemoryEntry & { scope: Layer };
-export type Vault = { roles: Persona[]; notes: Record<string, MemoryNote[]>; revision: string };
+export type Vault = { roles: Persona[]; notes: Record<string, MemoryNote[]>; revision: string; archiveId?: string };
 
 type Documents = Record<string, string>;
 type Stored = {
@@ -179,6 +180,12 @@ function project(scope: VaultScope, state: Stored): Vault {
 }
 
 export function loadVault(scope: VaultScope): Vault {
+  if (linked(scope)) {
+    const link = connection(scope);
+    if (link) return link.cache;
+    // Placeholder only. Workspace renders a reconnect screen, never the old profile.
+    return project(scope, fresh(scope));
+  }
   return project(scope, decode(readRaw(vaultStorageKey(scope)), scope));
 }
 
@@ -188,6 +195,7 @@ function update(
   change: (state: Stored) => boolean,
 ): Vault {
   const key = vaultStorageKey(scope);
+  required(!frozen(scope), "此环境已使用本机档案，旧资料仅供备份。");
   const raw = readRaw(key);
   const state = decode(raw, scope);
   required(revision(scope, state) === expectedRevision, conflict);

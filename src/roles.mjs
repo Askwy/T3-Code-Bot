@@ -18,7 +18,7 @@ const actions = {
 
 function invalid() { fail('INVALID_ROLE_REQUEST', '请核对角色操作、作用范围与字段，不要传入路径、工具或模型配置。') }
 
-function validate(request) {
+export function validateRoleRequest(request) {
   if (request?.v !== 1 || typeof request.op !== 'string' || !request.op.startsWith('role.')) invalid()
   const action = request.op.slice(5)
   if (!Object.hasOwn(actions, action)) invalid()
@@ -81,7 +81,7 @@ function result(op, data) {
 }
 
 export function runRole(request, options = {}) {
-  const op = validate(request)
+  const op = validateRoleRequest(request)
   const { home, project } = locations(options)
   const { name, text, key, shared, pinned, limit, budget } = request
   const reply = data => result(request.op, { ...(name ? { name } : {}), ...data })

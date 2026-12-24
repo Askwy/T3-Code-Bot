@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { assert, beforeEach, expect, test, vi } from "vite-plus/test";
 import { useBotHost, useBotThread, type BotSend, type BotThreadScope } from "./host";
+import { roomKey } from "./rooms";
 
 // No connection, no provider and no actual user data. The adapter still builds
 // the same typed T3 commands and uses the same registry lookups as in production.
@@ -38,11 +39,14 @@ vi.mock("../state/use-orchestration-command", () => ({
   useOrchestrationCommand: (command: unknown) => command,
 }));
 
+const projectScope = { environmentId: "local", projectId: "work", root: "/project" };
+const binding = { key: roomKey(projectScope, "lan"), roomId: "room", threadId: "role-thread", instanceId: "fixture",
+  firstMessageId: "user_message", latestMessageId: "user_message" };
 const scope: BotThreadScope = {
-  environmentId: "local", projectId: "work", mainThreadId: "manager", threadId: "role-thread", roleId: "lan",
+  ...projectScope, mainThreadId: "manager", threadId: "role-thread", roleId: "lan", roomId: "room", binding,
 };
 const modelSelection = { instanceId: "fixture", model: "v1" };
-const start: BotSend = { text: "仅演练", title: "灯塔", modelSelection, onBind: vi.fn() };
+const start: BotSend = { text: "仅演练", title: "灯塔", modelSelection, onReserve: vi.fn() };
 function records() {
   const source = {
     id: "role-thread", projectId: "work", title: "[bot:lan] 灯塔", runtimeMode: "approval-required",
@@ -52,12 +56,13 @@ function records() {
   };
   const updatedAt = DateTime.makeUnsafe(0);
   const turn = (type: string, text: string, sourceThreadId = source.id, visibility = "local") => ({
-    sourceThreadId, visibility, item: { type, text, messageId: type, updatedAt },
+    sourceThreadId, visibility, item: { type, text, messageId: type, updatedAt, threadId: sourceThreadId, runId: "run-1" },
   });
   const shell = { ...source, source, environmentId: "local", pendingBackgroundTasks: [],
     hasPendingApprovals: false, hasPendingUserInput: false };
   const data = {
-    thread: { ...source }, messages: [], runs: [] as { id: string; status: string }[], runtimeRequests: [],
+    thread: { ...source }, messages: [], runs: [{ id:"run-1", threadId: source.id, status:"completed", ordinal:1,
+      userMessageId:"user_message", providerInstanceId:"fixture" }], runtimeRequests: [],
     visibleTurnItems: [
       turn("user_message", "你好"), turn("assistant_message", "欢迎"),
       turn("reasoning", "private"), turn("command_execution", "private"),
@@ -75,7 +80,7 @@ function records() {
       ] } },
     ],
   };
-  const project = { id: "work", environmentId: "local", defaultModelSelection: modelSelection };
+  const project = { id: "work", environmentId: "local", workspaceRoot: "/project", defaultModelSelection: modelSelection };
   const main = { ...shell, id: "manager" };
   const atoms: Record<string, unknown> = { "role-thread": shell, detail, project, manager: main };
   mock.providers = [provider, { ...provider, instanceId: "second" }, { ...provider, instanceId: "off", enabled: false }];
@@ -113,7 +118,7 @@ test("模型目录来自当前环境，停用实例不可用，切换项目不�
 
 test("首次明确发送才创建受监督的项目根对话，先绑定且不请求自动标题", async () => {
   records();
-  const draft = { ...scope, mainThreadId: "", threadId: null };
+  const draft = { ...scope, mainThreadId: "", threadId: null, binding: undefined };
   const role = useBotThread(draft);
   assert.equal(useBotHost(draft).ready, true);
   expect(mock.start).not.toHaveBeenCalled();
@@ -122,7 +127,8 @@ test("首次明确发送才创建受监督的项目根对话，先绑定且不�
     assert.equal(threadId, "new-thread");
     expect(mock.start).not.toHaveBeenCalled();
   });
-  await role.send({ ...start, onBind: bind });
+  await role.send({ ...start, onReserve: bind });
+  expect(bind).toHaveBeenCalledWith("new-thread", "msg-1", "fixture");
   expect(bind).toHaveBeenCalledTimes(1);
   expect(mock.start).toHaveBeenCalledTimes(1);
   const request = mock.start.mock.calls[0]![0];
@@ -141,8 +147,8 @@ test("首次明确发送才创建受监督的项目根对话，先绑定且不�
 
 test("绑定失败、断线、失去授权或模型目录改变时没有新动作", async () => {
   const { provider } = records();
-  const role = useBotThread({ ...scope, threadId: null });
-  await expect(role.send({ ...start, onBind: () => { throw new Error("已切换"); } })).rejects.toThrow();
+  const role = useBotThread({ ...scope, threadId: null, binding: undefined });
+  await expect(role.send({ ...start, onReserve: () => { throw new Error("已切换"); } })).rejects.toThrow();
   mock.state = "cached";
   await expect(role.send(start)).rejects.toThrow();
   mock.state = "live";
@@ -159,7 +165,7 @@ test("已有会话只投递到原角色，按真实选项换型并拒绝跨服�
   const role = useBotThread(scope);
   const selection = { instanceId: "fixture", model: "v2", options: { effort: "high" } };
   await role.send({ ...start, modelSelection: selection });
-  expect(start.onBind).not.toHaveBeenCalled();
+  expect(start.onReserve).toHaveBeenCalledWith("role-thread", "msg-1", "fixture");
   const { input } = mock.start.mock.calls[0]![0];
   assert.equal(input.bootstrap, undefined);
   assert.equal(input.threadId, "role-thread");
@@ -187,7 +193,7 @@ test("只投影当前角色的可见消息，审批必须回 T3，不能被下�
 });
 
 test("非角色对话、其他项目、归档、工作树及更高权限会话均不可读取或误发", async () => {
-  for (const patch of [{ title: "用户自行命名" }, { title: "[bot:ze] 另一位" },
+  for (const patch of [{ guestShare: {} }, { handoff: {} }, { forkedFrom: {} },
     { archivedAt: 1 }, { deletedAt: 1 }, { worktreePath: "elsewhere" }, { runtimeMode: "full-access" },
     { projectId: "other" }, { lineage: { parentThreadId: "manager" } }, { delegatedFrom: {} }]) {
     const { shell } = records();
@@ -220,10 +226,24 @@ test("双窗连续提交不重复发送，断线时不自动重发", async () =>
   expect(mock.start).toHaveBeenCalledTimes(1);
 });
 
+test("简要记录未标来宾共享时仍须检查详情", async () => {
+  const {data}=records();
+  Object.assign(data.thread,{guestShare:{messages:[]}});
+  const role=useBotThread(scope);
+  expect(role.messages).toEqual([]);
+  expect(role.error).toBeTruthy();
+  role.openNative();
+  await expect(role.send(start)).rejects.toThrow();
+  await expect(role.stop()).rejects.toThrow();
+  expect(mock.navigate).not.toHaveBeenCalled();
+  expect(mock.start).not.toHaveBeenCalled();
+  expect(mock.interrupt).not.toHaveBeenCalled();
+});
+
 test("仅中断按钮当时对应的运行，后续回合不会被旧按钮停止", async () => {
   const { shell, data } = records();
   shell.source.activeRunId = "run-1";
-  data.runs.push({ id: "run-1", status: "running" });
+  data.runs[0]!.status = "running";
   const role = useBotThread(scope);
   assert.equal(role.busy, true);
   await expect(role.send(start)).rejects.toThrow();
@@ -232,7 +252,57 @@ test("仅中断按钮当时对应的运行，后续回合不会被旧按钮停�
     environmentId: "local", input: { threadId: "role-thread", runId: "run-1" },
   });
   shell.source = { ...shell.source, activeRunId: "run-2" };
-  data.runs = [{ id: "run-2", status: "running" }];
+  data.runs.push({ ...data.runs[0]!, id: "run-2", status: "running", ordinal: 2, userMessageId:"native-message" });
   await expect(role.stop()).rejects.toThrow();
+  await expect(useBotThread(scope).stop()).rejects.toThrow();
   expect(mock.interrupt).toHaveBeenCalledTimes(1);
+});
+
+test("改名后只用同项目、角色、房间和首条消息的真实关联恢复", async () => {
+  const { shell, data } = records();
+  shell.source.title = data.thread.title = "我改过的名字";
+  const role = useBotThread(scope);
+  expect(role.messages.map(m=>m.text)).toEqual(["你好","欢迎"]);
+  expect(role.error).toBeNull();
+  role.openNative();
+  expect(mock.navigate).toHaveBeenCalledOnce();
+  expect(mock.start).not.toHaveBeenCalled();
+  shell.source.title = data.thread.title = "[bot:lan] 伪造的相同标题";
+  for (const override of [
+    {binding: undefined}, {roleId:"ze"}, {roomId:"other"},
+    {binding:{...binding,firstMessageId:"other"}}, {binding:{...binding,threadId:"different"}},
+    {binding:{...binding,instanceId:"second"}}, {binding:{...binding,key:roomKey({...scope,root:"/old"},"lan")}},
+  ]) {
+    const mismatched = useBotThread({...scope,...override});
+    expect(mismatched.messages).toEqual([]);
+    await expect(mismatched.send(start)).rejects.toThrow();
+    mismatched.openNative();
+  }
+  data.runs[0]!.ordinal=2;
+  await expect(useBotThread(scope).send(start)).rejects.toThrow();
+  expect(mock.navigate).toHaveBeenCalledOnce();
+  expect(mock.start).not.toHaveBeenCalled();
+});
+
+test("待核实的发送不会重发，隐藏、其他线程或不匹配的回执无法确认", async () => {
+  const { data } = records();
+  const first = { ...scope, awaiting:"user_message" };
+  expect(useBotThread(first).confirmedMessageId).toBe("user_message");
+  const pending = { ...scope, awaiting:"follow", binding:{...binding,latestMessageId:"follow"} };
+  expect(useBotThread(pending).confirmedMessageId).toBeNull();
+  await expect(useBotThread(pending).send(start)).rejects.toThrow();
+  const turn = { ...data.visibleTurnItems[0]!, visibility:"inherited",
+    item:{...data.visibleTurnItems[0]!.item, runId:"run-2", messageId:"follow"} };
+  data.runs.push({...data.runs[0]!,ordinal:2,id:"run-2",userMessageId:"follow"});
+  data.visibleTurnItems.push(turn);
+  expect(useBotThread(pending).confirmedMessageId).toBeNull();
+  turn.visibility="local"; turn.sourceThreadId="elsewhere";
+  expect(useBotThread(pending).confirmedMessageId).toBeNull();
+  turn.sourceThreadId="role-thread";
+  expect(useBotThread(pending).confirmedMessageId).toBe("follow");
+  await expect(useBotThread(pending).send(start)).rejects.toThrow();
+  mock.granted=false;
+  expect(useBotThread(pending).messages).toEqual([]);
+  expect(useBotThread(pending).confirmedMessageId).toBeNull();
+  expect(mock.start).not.toHaveBeenCalled();
 });

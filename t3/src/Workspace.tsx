@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Bot, Check, Columns2, GripHorizontal, Maximize2, Minus, PanelLeft, PanelRight,
+import { Bot, Check, Columns2, Database, GripHorizontal, Maximize2, Minus, PanelLeft, PanelRight,
   Plus, Search, SquareArrowOutUpRight, UserRoundPlus, UsersRound, X } from "lucide-react";
 import { Avatar, PortraitSheet } from "./Avatar";
 import type { Layout, PanelProps } from "./entry";
 import { useBotHost } from "./host";
+import { useAtomValue } from "@effect/atom-react";
+import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { Inspector, PersonaEditor } from "./Inspector";
 import { RoleChat, Tool } from "./RoleChat";
 import { getSession, namespace, setSession } from "./rooms";
 import { loadVault, vaultStorageKey, type Persona, type Vault } from "./storage";
 import "./workspace.css";
+import { ArchiveDialog } from "./ArchiveDialog";
+import { archiveKey, connection, disconnect, frozen, linked, refreshArchive, verifyArchive } from "./archive";
 
 const modes = [
   ["desk", "角色工作台", PanelLeft], ["dock", "右侧随聊", PanelRight],
@@ -23,6 +27,8 @@ const find = (r:Persona, query:string) => (r.name+" "+r.job).toLowerCase().inclu
 
 export default function Workspace({place,layout,change,quote}:PanelProps) {
   const host = useBotHost(place);
+  const localEnvironment=useAtomValue(localEnvironmentIdAtom);
+  const canConnect=host.ready&&localEnvironment===place.environmentId;
   const [vault,setVault]=useState(()=>loadVault(place));
   const roles=vault.roles;
   const key="bot:focused:"+namespace(place);
@@ -35,6 +41,11 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
   const [drawer,inspect]=useState<Drawer|null>(null);
   const [editor,edit]=useState<Persona|null|false>(false);
   const [stale,warn]=useState(false);
+  const [archive,showArchive]=useState(false);
+  const [message,notice]=useState("");
+  const bound=linked(place);
+  const connected=connection(place);
+  const needsLink=frozen(place)&&(!bound||!connected||!canConnect);
   const [size,setSize]=useState(0);
   const [offset,move]=useState<{x:number;y:number}|null>(null);
   const shell=useRef<HTMLDivElement>(null);
@@ -52,11 +63,23 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
   const storeKey=vaultStorageKey(place);
   useEffect(()=>{
     const refresh=(e:StorageEvent)=>{
-      if(e.key===storeKey||e.key===null)warn(true);
+      if(e.key===storeKey||e.key===null||e.key===archiveKey(place))warn(true);
     };
     window.addEventListener("storage",refresh);
     return ()=>window.removeEventListener("storage",refresh);
-  },[storeKey]);
+  },[storeKey,place]);
+  useEffect(()=>{
+    if(!connected||!canConnect)return;
+    let alive=true;
+    const check=()=>void verifyArchive(place,vault.revision).then(()=>{
+      if(alive)notice("");
+    }).catch(()=>{
+      if(alive)notice("档案可能已更新或连接中断。缓存核对时间 "+new Date(connected.checked).toLocaleTimeString("zh-CN"));
+    });
+    const timer=window.setInterval(check,5000);
+    window.addEventListener("focus",check);
+    return ()=>{alive=false;window.clearInterval(timer);window.removeEventListener("focus",check)};
+  },[connected,place.environmentId,place.projectId,place.root,vault.revision,canConnect]);
   useEffect(()=>{
     const node=shell.current;
     if(!node)return;
@@ -79,12 +102,20 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
     focus(id);inspect(null);edit(false);pickList(false);setFilter("");change(mode);
   }
   function save(next:Vault,selectId?:string){
-    setVault(next);warn(false);
+    setVault(next);warn(false);notice("");
     if (!selectId) return;
     const id=byId(next.roles,selectId)?.id??next.roles[0]!.id;
     setPair([id,peer(next.roles,id)?.id??""]);
     focus(id);inspect(null);pickList(false);setFilter("");
     if(next.roles.length<2&&layout==="split")change("desk");
+  }
+  async function refresh(){
+    try {
+      if(needsLink){showArchive(true);return}
+      const next=bound?await refreshArchive(place):loadVault(place);
+      if (drawer && !byId(next.roles,drawer.roleId)) inspect(null);
+      save(next);
+    }catch{notice("刷新失败，已保留草稿。请重新连接本机档案。")}
   }
   function startDrag(e:ReactPointerEvent<HTMLDivElement>){
     if(!float || e.button!==0 || (e.target as HTMLElement).closest("button"))return;
@@ -150,6 +181,8 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
         <span className="t3b-project" title={place.root}>{place.project}</span>
       </>}
       <div className="t3b-flex"/>
+      {layout!=="mini"&&canConnect&&<Tool title={bound?"本机统一档案":"仅当前客户端 · 连接本机档案"} test="t3b-archive"
+        active={!!connected} action={()=>showArchive(true)}><Database size={15}/></Tool>}
       {layout!=="mini"&&<nav className="t3b-modes" aria-label="聊天布局">
         {modes.map(([mode,label,Icon])=>
           <button key={mode} title={mode==="split"&&roles.length===1?"创建第二个角色后可并排":label}
@@ -165,8 +198,18 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
       <Tool title="关闭面板并返回主对话" test="t3b-close" action={()=>swap(null)}><X size={16}/></Tool>
     </div>
     {layout!=="mini"&&<>
-      {stale&&<div className="t3b-alert" role="status">资料在其他窗口有更新。
-        <button onClick={()=>{try{setVault(loadVault(place));edit(false);inspect(null);warn(false)}catch{warn(true)}}}>重新载入</button></div>}
+      {archive&&canConnect&&<ArchiveDialog scope={place} onClose={()=>showArchive(false)}
+        onReady={data=>{save(data,active.id);showArchive(false)}}/>}
+      {needsLink?<div className="t3b-alert" role="status">
+        <span>{!canConnect?"请先确认本机环境、项目和操作权限。":bound?"此项目已使用统一档案，请重新连接。":"此环境已切换统一档案。请核对项目目录后连接，原资料保持只读。"}
+          只发送原文时，可在 T3 另开空白对话。</span>
+        {canConnect&&<button onClick={()=>showArchive(true)}>重新连接</button>}
+      </div>:<>
+      {(stale||message||connected)&&<div className="t3b-alert" role="status">
+        <span>{message||(stale?"资料在其他窗口有更新。":"本机统一档案")}</span>
+        <button onClick={()=>void refresh()}>{connected?"刷新档案":"重新载入"}</button>
+        {connected&&<button onClick={()=>{disconnect(place);warn(true);notice("");edit(false);inspect(null)}}>断开</button>}
+      </div>}
       {!table&&<div className="t3b-tabs">
         <div>{(split&&narrow?cards:roles).map(r=>roleButton(r,true))}</div>
         <Tool title="我的角色" test="t3b-pick" action={()=>pickList(true)}><UsersRound size={16}/></Tool>
@@ -199,6 +242,7 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
         </>}
       </div>
       {editor!==false && <div className="t3b-modal"><PersonaEditor scope={place} vault={vault} role={editor} onVault={save} onClose={()=>edit(false)}/></div>}
+      </>}
     </>}
   </div>;
 }
