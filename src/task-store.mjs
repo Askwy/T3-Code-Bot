@@ -105,7 +105,7 @@ export function taskPathStat(name, { file = false, published = false } = {}) {
 // The last writer may unlink a sidecar while Windows is resolving its name
 // or while we still hold a read handle (nlink=0). Only retry that specific
 // race. Each new entry must independently pass the full link/path checks.
-function sidecar(name, inspect) {
+export function sidecar(name, inspect) {
   for (let attempt = 0; ; attempt++) {
     const before = stat(name)
     if (!before) return

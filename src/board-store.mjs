@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { archiveScope, maxPacket } from './archive-wire.mjs'
 import { boardTasks, boardText } from './board-view.mjs'
 import { write } from './store.mjs'
-import { fail, fields, fingerprint, identifier, openTaskHome, taskHomePath, taskPathStat } from './task-store.mjs'
+import { fail, fields, fingerprint, identifier, openTaskHome, sidecar, taskHomePath, taskPathStat } from './task-store.mjs'
 import { detect } from './trees.mjs'
 import { contains, folder, pathKey } from './workspace.mjs'
 
@@ -86,7 +86,7 @@ function registrationStore(file, scope) {
     }
     initial ??= fileInfo(file)
     requireValue(initial)
-    for (const suffix of ['-journal', '-wal', '-shm']) fileInfo(file + suffix)
+    for (const suffix of ['-journal', '-wal', '-shm']) sidecar(file + suffix)
     const db = new DatabaseSync(file, { readOnly: !draft, timeout: 3500, allowExtension: false })
     try {
       requireValue(same(initial, fileInfo(file)))

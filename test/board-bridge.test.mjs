@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
-  renameSync, rmSync, writeFileSync } from 'node:fs'
+  renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -432,4 +432,34 @@ test('C06 · 不在记录丢失后重新登记，连接期间重新核对项目�
   assert.throws(() => read(board), /重连/)
   assert.throws(() => board.run(register({ id: 'blocked' })), /重连/)
   await assert.rejects(open(), /重连/)
+})
+
+test('C02 · 登记库临时日志在核对时消失，保留原回执且仍拒绝附属文件硬链接', async t => {
+  const { open, local, base } = await fixture(t)
+  const board = await open()
+  const register = forStore(read(board).storeId)
+  const receipt = board.run(register())
+  const journal = local + '-journal'
+  // Reproduce the exact ordering of a concurrent SQLite commit. Only remove
+  // the empty journal we just created in the isolated test directory.
+  writeFileSync(journal, '', { flag: 'wx' })
+  const original = realpathSync.native
+  let removed = false
+  const hook = t.mock.method(realpathSync, 'native', (file, ...args) => {
+    if (file === journal && !removed) {
+      removed = true
+      unlinkSync(journal)
+    }
+    return original(file, ...args)
+  })
+  try {
+    assert.deepEqual(board.run(register()), receipt)
+    assert.equal(removed, true)
+  } finally { hook.mock.restore() }
+  assert.equal(read(board).tasks.length, 1)
+  const sentinel = path.join(base, 'unrelated')
+  writeFileSync(sentinel, 'preserve', { flag: 'wx' })
+  linkSync(sentinel, journal)
+  assert.throws(() => read(board))
+  assert.equal(readFileSync(sentinel, 'utf8'), 'preserve')
 })
