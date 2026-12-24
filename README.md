@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-> **[1.3.0 更新](https://github.com/Askwy/T3-Code-Bot/releases/tag/v1.3.0)**　选中一段回复，把方案转交给其他角色，或整理成待办。点名提问、任务看板和消息中心都在 Bot 面板顶部。[协作指南](docs/COLLABORATION.md) · [更新记录](CHANGELOG.md) · [安装与回退](docs/PANEL-SETUP.md)
+> **[1.3.1 更新](https://github.com/Askwy/T3-Code-Bot/releases/tag/v1.3.1)**　会议室支持独立评审、轮流讨论和管家汇总。你可以限制调用次数，选择下一位发言人能看到的摘录，再把结论整理成任务草案。[会议指南](docs/COLLABORATION.md#meeting) · [更新记录](CHANGELOG.md) · [安装与回退](docs/PANEL-SETUP.md)
 
 在 T3 Code 里，给同一个项目开几条各有分工的对话。你可以在左边问设计师小岚「双语字幕怎样排版更清晰？」，同时在右边问前端开发阿泽「拖动字号滑块时，怎么实时预览？」两边各自保留历史，主对话可以继续讨论整个播放器的进度。
 
@@ -13,14 +13,14 @@
 项目提供两个可以分别使用的入口。
 
 - **T3 角色面板**是非官方的桌面自定义前端。你可以创建角色、选择模型、整理长期记忆，在 T3 原生会话里收发消息。
-- **`bot` 命令行**用于预览主控、编码和审查的模型分工，记录任务和验收依据，检索项目经验。想先看看任务记录长什么样，可以直接下载 [离线任务面板](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.0/bot-panel.html)，用浏览器打开。
+- **`bot` 命令行**用于预览主控、编码和审查的模型分工，记录任务和验收依据，检索项目经验。想先看看任务记录长什么样，可以直接下载 [离线任务面板](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.1/bot-panel.html)，用浏览器打开。
 
 ## 安装角色面板
 
 以下步骤适用于 Windows。已有 T3 Code 桌面版的用户只需构建自定义前端，无需安装 `bot` 命令行或迁移任务库。
 
 1. 准备 Git、PowerShell 7、Node.js 和 pnpm。首次构建需要联网下载 T3 Code 源码和依赖。建议使用 Node.js 26.14.0 和 pnpm 12.26.0。构建器会根据桌面版本[选择固定的上游提交](docs/PANEL-SETUP.md)。
-2. 下载 [bot-1.3.0-t3.zip](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.0/bot-1.3.0-t3.zip)，对照 [SHA256SUMS.txt](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.0/SHA256SUMS.txt) 核对文件后完整解压。已检出 `v1.3.0` 源码的用户可直接进入下一步。
+2. 下载 [bot-1.3.1-t3.zip](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.1/bot-1.3.1-t3.zip)，对照 [SHA256SUMS.txt](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.1/SHA256SUMS.txt) 核对文件后完整解压。已检出 `v1.3.1` 源码的用户可直接进入下一步。
 3. 双击解压后的 `bot\t3\Build-Panel.cmd`，或运行本机源码里的 `t3\Build-Panel.cmd`。等待检查和构建完成，记下输出的 `dist` 路径。
 4. 在 T3 Code 桌面版按 **Alt → View → Use Custom Frontend…**，选择脚本实际输出的 `dist` 目录。确认来源可信后再允许加载。自定义前端在桌面应用的权限下运行。
 5. 打开一个已绑定项目的主对话，点击标题栏的 **Bot**。如果没有看到入口，确认选中的目录里有 `index.html`，并回到普通项目对话。临时草稿和弹出窗口不显示入口。
@@ -48,13 +48,17 @@ pwsh -NoProfile -File .\t3\Build-Frontend.ps1 -BuildDirectory "$HOME\T3-Code-Bot
 
 遇到审批请求时，点击「在 T3 打开」在 T3 中处理。需要中止执行时，点对应窗口的「停止当前回合」。关闭面板不会停止任务。
 
-### 1.3.0 · 请另一位角色接手
+### 请另一位角色接手
 
 - **转交、审查和汇报**。在回复下点「转交」把方案交给阿泽，或点「…」邀请北辰审查、向项目管家汇报。每人只收到你选的摘录和补充要求。放入草稿或取消都不会调用模型。邀请审查默认要求严格只读，当前宿主无法保证时，草稿会锁定发送。
-- **手动点名**。打开「点名提问」，亲自选中一位角色。正文、引用或代码里的 `@北辰` 不会触发调用。发送前核对模型实例和内容。监督模式仍可能请求工具操作。
+- **手动点名**。打开「会议室 → 定向问答」，亲自选中一位角色。正文、引用或代码里的 `@北辰` 不会触发调用。发送前核对模型实例和内容。监督模式仍可能请求工具操作。
 - **任务和消息**。点「创建任务」先得到可编辑的本机草案。连接[本机任务桥](docs/COLLABORATION.md#board)后，可另行确认登记待办，或在只读看板查看当前项目的需求、执行尝试和验收。登记不会自动派工。应用内消息可标为已读，待答和审批仍需回到 T3 处理。不接任务库也能聊天和手动交接。
 
 需要看板时，用配套的本机命令 `bot board serve --binding ... --root ... --home ...`，分别填入「任务看板 → 连接任务库」里的绑定值、项目根目录和工程外已有的版本 4 任务库目录。临时连接码只填回同一项目的面板。连接不会自动迁移角色档案或任务库。
+
+### 1.3.1 · 让几位角色一起讨论
+
+单人点名移到「会议室 → 定向问答」。想比较方案时，可选独立评审或轮流讨论，先核对参与者、共享摘录、轮数和调用上限。管家汇总另计一次调用，分列共识、异议、缺失证据、未回应成员和待选项。结论可整理为任务草案。详见[会议示例与停止方法](docs/COLLABORATION.md#meeting)。
 
 <details>
 <summary>查看另外三种布局</summary>
@@ -81,7 +85,7 @@ pwsh -NoProfile -File .\t3\Build-Frontend.ps1 -BuildDirectory "$HOME\T3-Code-Bot
 
 ## 离线试用命令行
 
-准备 **Node.js 24.2 或更高版本**。下载 [完整源码包](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.0/bot-1.3.0.zip) 并进入解压后的 `bot` 目录，或直接进入仓库根目录。以下示例使用虚构数据，无需 `npm install`、T3 账号或模型密钥。
+准备 **Node.js 24.2 或更高版本**。下载 [完整源码包](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.1/bot-1.3.1.zip) 并进入解压后的 `bot` 目录，或直接进入仓库根目录。以下示例使用虚构数据，无需 `npm install`、T3 账号或模型密钥。
 
 ```powershell
 node src/bot.mjs --version
@@ -111,7 +115,7 @@ node src/bot.mjs use review kite/glide-1 --from demo
 | 在独立目录记录第一项任务，查看进度和验收依据 | [任务记录](docs/dynamic-dev/TASKS.md) · [任务面板](docs/dynamic-dev/PILOT.md) |
 | 安装本机命令、迁移旧版 `dynamic-dev` 数据 | [安装步骤](docs/dynamic-dev/INSTALL.md) · [回退手册](docs/dynamic-dev/ROLLBACK.md) |
 
-需要独立的 Windows 实时任务窗口时，下载 [Windows x64 便携包](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.0/bot-1.3.0-win-x64.zip)。它包含已编译的任务面板，运行窗口需要 .NET Framework 和 WebView2 Runtime。请用同一份任务库协调同一个项目的写入。
+需要独立的 Windows 实时任务窗口时，下载 [Windows x64 便携包](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.1/bot-1.3.1-win-x64.zip)。它包含已编译的任务面板，运行窗口需要 .NET Framework 和 WebView2 Runtime。请用同一份任务库协调同一个项目的写入。
 
 ## 开发与测试
 

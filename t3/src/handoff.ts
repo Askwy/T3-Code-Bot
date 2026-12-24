@@ -35,6 +35,17 @@ export const handoffLabels = {
 } as const;
 export type Action = keyof typeof handoffLabels;
 export const handoffEvent = "t3bot:handoff-draft";
+export type HandoffEvent = {key:string; roomId:string; id:string; restored:boolean};
+export type RestoreRequest = {
+  id:string; role:string; key:string; roomId:string; revision:string; instanceId:string|null; empty:Draft;
+};
+export class ConfirmEmptyDraft extends Error {
+  readonly drafts:RestoreRequest[];
+  constructor(drafts:RestoreRequest[]) {
+    super("已有同一份交接，但原草稿为空。请确认是否恢复正文。");
+    this.drafts=drafts;
+  }
+}
 const changed = "目标草稿已更新。请关闭并重新预览，不会覆盖原稿。";
 const unavailable = "本机草稿不可用，请检查存储空间与权限。";
 
@@ -94,10 +105,22 @@ export function composeDelivery({kind,fields,target}:Delivery) {
   return text;
 }
 
+// A sender may have submitted the original in another window between the
+// preview and this decision. Acquire the same lock as RoleChat before checking
+// its revision again. Never wait for a live model turn just to restore text.
+async function withRestoreLocks<T>(requests:readonly RestoreRequest[],run:()=>Promise<T>):Promise<T> {
+  const [first,...rest]=requests;
+  if(!first)return run();
+  return navigator.locks.request("bot:send:"+first.key+":"+first.roomId,{ifAvailable:true},async lock=>{
+    if(!lock) throw Error("另一窗口正在发送，请先核对交接状态。");
+    return withRestoreLocks(rest,run);
+  });
+}
+
 // Every transfer is a NEW local room. The previous room and its draft are never
 // overwritten, even when the user explicitly appended to a copy of that draft.
 export async function stageDeliveries(scope:VaultScope, source:HandoffSource, deliveries:Delivery[],
-  recheck:()=>void) {
+  recheck:()=>void, restore:readonly RestoreRequest[]=[]) {
   if (!deliveries.length || new Set(deliveries.map(d=>d.target.role)).size!==deliveries.length)
     throw Error("请为每位收件人准备一份独立草稿。");
   if (!navigator.locks) throw Error("此客户端不支持跨窗口协调，未写入交接草稿。");
@@ -110,13 +133,33 @@ export async function stageDeliveries(scope:VaultScope, source:HandoffSource, de
       kind,fields.strict,text]);
     return {target,kind,fields,text,id};
   }));
-  return navigator.locks.request("bot:handoff:"+namespace(scope),async()=>{
+  if(restore.some(item=>!prepared.some(p=>p.id===item.id && p.target.key===item.key)))throw Error(changed);
+  return navigator.locks.request("bot:handoff:"+namespace(scope),()=>withRestoreLocks(restore,async()=>{
     recheck();
+    const asks:RestoreRequest[]=[];
     const pending=prepared.map(input=>{
       const {target,kind,fields,id}=input;
       const book=readBook(target.key);
       const existing=book.rooms.find(r=>r.handoff?.id===id);
-      if(existing) return {...input,book,room:existing,reused:true};
+      const approval=restore.find(item=>item.id===id);
+      if(approval && (!existing || existing.thread || existing.pendingSend || existing.id!==approval.roomId ||
+        approval.revision!==book.rev || approval.instanceId!==target.instanceId))throw Error(changed);
+      if(existing) {
+        if(!existing.thread){
+          const key=target.key+":"+existing.id+":draft";
+          const draft=readDraft(key);
+          if([existing.model?.instanceId,draft.instanceId].some(instance=>instance && instance!==target.instanceId))
+            throw Error("原交接的模型实例已不同，请打开接收角色核对原草稿。");
+          if(approval){
+            if(draft.text || approval.empty.text)throw Error(changed);
+            checkDraft(key,approval.empty);
+          } else if(!draft.text) {
+            asks.push({id,role:target.role,key:target.key,roomId:existing.id,revision:book.rev,
+              instanceId:target.instanceId,empty:draft});
+          }
+        }
+        return {...input,book,room:existing,reused:true,approval};
+      }
       if(book.rev!==target.revision)throw Error(changed);
       if(fields.append) {
         const prior=inspectDestination(scope,target.role,target.instanceId);
@@ -126,10 +169,11 @@ export async function stageDeliveries(scope:VaultScope, source:HandoffSource, de
       const room:Room=newRoom(handoffLabels[kind]+" · "+id.slice(0,6),null,false);
       room.handoff={id,key:target.key,roomId:room.id,from:source.role,fromThread:source.thread,
         fromMessage:source.message,to:target.role,kind,revision:fields.revision,strict:fields.strict};
-      return {...input,book,room,reused:false};
+      return {...input,book,room,reused:false,approval:undefined};
     });
+    if(asks.length)throw new ConfirmEmptyDraft(asks);
     const done: {role:string;roomId:string;reused:boolean}[]=[];
-    for(const {target,text,room,book,reused} of pending){
+    for(const {target,text,room,book,reused,approval} of pending){
       const key=target.key+":"+room.id+":draft";
       try {
         if(!reused) {
@@ -141,20 +185,20 @@ export async function stageDeliveries(scope:VaultScope, source:HandoffSource, de
             setSession(key,"");setSession(key+":instance","");setSession(key+":afterHandoff","");
             throw e;
           }
-        } else if(!room.thread && !readDraft(key).text) {
-          // This tab may have been closed since the first reservation. Reuse
-          // the same local room and require the user to send from it.
-          const initial=readDraft(key);
-          if (initial.saved===null) writeDraft(key,initial,text,target.instanceId,false);
+        } else if(approval) {
+          if(readBook(target.key).rev!==approval.revision)throw Error(changed);
+          writeDraft(key,approval.empty,text,target.instanceId);
         }
         if (!setSession(target.key+":current",room.id)) throw Error(unavailable);
         done.push({role:target.role,roomId:room.id,reused});
-        window.dispatchEvent(new CustomEvent(handoffEvent,{ detail:target.key }));
+        window.dispatchEvent(new CustomEvent<HandoffEvent>(handoffEvent,{ detail:{
+          key:target.key,roomId:room.id,id:room.handoff!.id,restored:!!approval,
+        }}));
       } catch (e) {
         if (done.length) throw Error("已处理 "+done.length+" 位收件人。其余草稿未确认，请检查各角色历史。没有发送消息。");
         throw e;
       }
     }
     return done;
-  });
+  }));
 }

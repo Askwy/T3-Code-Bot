@@ -19,9 +19,12 @@ function requireValue(ok, message = unavailable) {
 }
 
 function validate(message) {
-  fields(message, ['op', 'draft', 'storeId'])
+  fields(message, ['op', 'draft', 'storeId', 'ledgerId', 'retry'])
   if (message.op === 'board.read') return fields(message, ['op'])
   requireValue(message.op === 'board.register', '看板仅支持读取和明确登记待办。')
+  requireValue(message.ledgerId === null || (typeof message.ledgerId === 'string' && /^[a-f0-9]{64}$/.test(message.ledgerId)),
+    '请先核对登记库。')
+  requireValue(message.retry === undefined || typeof message.retry === 'boolean')
   const { draft } = message
   fields(draft, ['id', 'title', 'detail', 'source'])
   identifier(draft.id, '登记操作号')
@@ -41,10 +44,10 @@ const schema = 'CREATE TABLE registrations (' +
   'title TEXT NOT NULL, detail TEXT NOT NULL, source TEXT NOT NULL, updated INTEGER NOT NULL, ' +
   'PRIMARY KEY(scope, operation)) STRICT'
 
-function registered(db, scope, draft) {
+function registered(db, scope, draft, lookupOnly) {
   const version = db.prepare('PRAGMA user_version').get().user_version
   const entries = db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all()
-  if (!version && !entries.length && draft) {
+  if (!version && !entries.length && draft && !lookupOnly) {
     db.exec(schema + '; PRAGMA user_version=1')
   } else {
     requireValue(version === 1 && entries.length === 1 && entries[0].sql === schema)
@@ -68,6 +71,9 @@ function registered(db, scope, draft) {
     }
     return { id: prior.id }
   }
+  // A retry after a lost reply only looks up its reservation. A missing,
+  // recreated or rolled-back DB is not evidence that nothing was accepted.
+  requireValue(!lookupOnly, '原登记记录不存在，无法核实结果。请检查原任务库。')
   const id = randomUUID()
   db.prepare('INSERT INTO registrations VALUES(?,?,?,?,?,?,?)')
     .run(scope, operation, id, draft.title, draft.detail, draft.source, Date.now())
@@ -77,26 +83,33 @@ function registered(db, scope, draft) {
 function registrationStore(file, scope) {
   // Never silently replace a known operation log after a lost reply.
   let initial = fileInfo(file)
-  return draft => {
+  const ledgerId = info => info ? fingerprint(['board-ledger-v1',String(info.dev),String(info.ino),
+    String(info.birthtimeNs)]) : null
+  return (draft, message) => {
     const current = fileInfo(file)
     if (initial) requireValue(same(initial, current))
+    if (draft && message.ledgerId !== null) {
+      requireValue(ledgerId(current) === message.ledgerId, '登记库已变化，无法核实原记录。请重新连接。')
+    }
+    if (message.retry) requireValue(current, '无法核实原登记，请连接原任务库。')
     if (!current) {
-      if (!draft) return []
+      if (!draft) return { tasks: [], ledgerId: null }
       try { closeSync(openSync(file, 'wx', 0o600)) } catch (error) { if (error.code !== 'EEXIST') throw error }
     }
     initial ??= fileInfo(file)
     requireValue(initial)
     for (const suffix of ['-journal', '-wal', '-shm']) sidecar(file + suffix)
-    const db = new DatabaseSync(file, { readOnly: !draft, timeout: 3500, allowExtension: false })
+    const db = new DatabaseSync(file, { readOnly: !draft || !!message.retry, timeout: 3500, allowExtension: false })
     try {
       requireValue(same(initial, fileInfo(file)))
       db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3500')
-      if (draft) {
+      if (draft && !message.retry) {
         db.exec('PRAGMA synchronous=FULL')
-        return write(db, () => registered(db, scope, draft))
+        return { ...write(db, () => registered(db, scope, draft, false)), ledgerId: ledgerId(initial) }
       }
       db.exec('BEGIN')
-      return registered(db, scope)
+      const result=registered(db, scope, draft, true)
+      return { ...(draft ? result : { tasks: result }), ledgerId: ledgerId(initial) }
     } finally { db.close() }
   }
 }
@@ -169,11 +182,11 @@ export async function openBoard({ environmentId, projectId, root, home }) {
       }
       try {
         return snapshot((db, project) => {
-          const local = registrations(draft)
+          const local = registrations(draft, message)
           if (draft) return { ...local, storeId }
-          const tasks = [...local, ...boardTasks(db, { project, root: directory, userId })]
+          const tasks = [...local.tasks, ...boardTasks(db, { project, root: directory, userId })]
           tasks.sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id))
-          const view = { storeId, tasks, updated: Date.now() }
+          const view = { storeId, ledgerId:local.ledgerId, tasks, updated: Date.now() }
           requireValue(Buffer.byteLength(JSON.stringify(view)) + 28 <= maxPacket, '看板数据过大，暂时无法完整读取。')
           return view
         })

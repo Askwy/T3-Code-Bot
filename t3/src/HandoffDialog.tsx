@@ -5,7 +5,7 @@ import type { BotPlace } from "./entry";
 import type { BotHost } from "./host";
 import { loadDefaults, resolveDefault } from "./modelDefaults";
 import type { Persona } from "./storage";
-import { composeDelivery, fieldsFor, handoffLabels, inspectDestination, material, sourceId,
+import { composeDelivery, ConfirmEmptyDraft, fieldsFor, handoffLabels, inspectDestination, material, sourceId,
   stageDeliveries, type Action, type Delivery, type Destination, type DraftFields, type HandoffSource, type TaskDraft } from "./handoff";
 import "./handoff.css";
 
@@ -81,6 +81,7 @@ export function HandoffDialog(p:Props) {
   const [single,edit]=useState(fieldsFor("task",p.excerpt));
   const [busy,setBusy]=useState(false);
   const [error,report]=useState("");
+  const [restore,confirmRestore]=useState<ConfirmEmptyDraft|null>(null);
   const pending=useRef(false);
   const open=useRef(true);
   const others=p.roles.filter(r=>r.id!==p.person.id);
@@ -97,6 +98,7 @@ export function HandoffDialog(p:Props) {
     } catch(e) {report(failure(e))}
   }
   function amend(id:string,change:Partial<DraftFields>){
+    confirmRestore(null);
     update(list=>list.map(card=>card.role.id===id ?
       {...card,fields:{...card.fields,...change,revision:card.fields.revision+1}}:card));
     report("");
@@ -131,15 +133,18 @@ export function HandoffDialog(p:Props) {
               if(recipient(p.place,c.role,p.host,c.fields).preview!==c.preview)
                 throw Error("接收角色的模型已变化，请重新预览。");
             }
-          });
+          },restore?.drafts);
         if(!open.current)return;
         const reused=notices.filter(item=>item.reused).length;
-        p.onNotice(reused ? "已定位原有交接，没有重复投递。" :
+        p.onNotice(restore ? "已恢复所选空草稿，没有发送消息。" : reused ? "已定位原有交接，没有重复投递。" :
           "已为 "+notices.length+" 位角色准备独立草稿，没有发送消息。");
         p.onOpenRole(notices[0]!.role);
       }
       p.onClose();
-    }catch(e){report(failure(e))}
+    }catch(e){
+      confirmRestore(e instanceof ConfirmEmptyDraft?e:null);
+      report(e instanceof ConfirmEmptyDraft?"":failure(e));
+    }
     finally{pending.current=false;setBusy(false)}
   }
   useEffect(()=>{
@@ -173,6 +178,7 @@ export function HandoffDialog(p:Props) {
           {others.map(r=>{
             const on=cards.some(c=>c.role.id===r.id);
             return <button type="button" aria-pressed={on} key={r.id} aria-label={r.name} onClick={()=>{
+              confirmRestore(null);
               if(on)update(list=>list.filter(c=>c.role.id!==r.id));else select(r,kind);
             }}><Avatar avatar={r.avatar} size={20}/>{r.name}{on&&<Check size={13}/>}</button>;
           })}
@@ -208,11 +214,17 @@ export function HandoffDialog(p:Props) {
       </div>
       <footer>
         {error&&<p role="alert">{error}</p>}
+        {restore&&<p role="alert">
+          {restore.drafts.map(item=>cards.find(c=>c.role.id===item.role)?.role.name).join("、")}
+          已有同一份交接，草稿为空。确认后会重新放入预览的正文，保留原保存方式。
+          {restore.drafts.some(item=>item.empty.saved!==null)?"已启用关窗保留的草稿会写入本机。":""}
+          {cards.length>restore.drafts.length?"其他已选角色也会同时处理。":""}
+        </p>}
         <small>仅转交已选内容。不会附带其他聊天、角色人设、私人记忆或执行权限。</small>
         <div>
           <button type="button" disabled={busy} onClick={p.onClose}>取消</button>
           <button type="button" className="t3b-primary" disabled={busy||!ready} onClick={()=>void submit()}>
-            {kind==="task"?"预览任务草案":kind==="meeting"?"放入会议草稿":
+            {restore?"确认恢复空草稿":kind==="task"?"预览任务草案":kind==="meeting"?"放入会议草稿":
               cards.length>1?"放入 "+cards.length+" 份草稿":"放入草稿"}
           </button>
         </div>

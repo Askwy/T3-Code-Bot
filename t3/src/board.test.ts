@@ -6,24 +6,26 @@ import { boardEvents, boardKey, emptyBoard, parseSnapshot, updateBoard, verdict,
 const place={environmentId:"desk",projectId:"player",root:"D:\\Player"};
 const key=boardKey(place);
 const storeId="1".repeat(64);
+const ledgerId="3".repeat(64);
 const draft={id:"a".repeat(32),title:"字幕调整",detail:"拖动时预览字号",source:"小岚"};
 const task:BoardTask={id:"t1",title:"预览",state:"active",updated:12,
   attempts:[{id:"a1",state:"succeeded",updated:10}]};
 
 test("C02 · 同一草案不能重复登记，丢回执恢复后仍保持原编号与内容",()=>{
-  const edit={op:"reserve" as const,draft,expected:null,storeId};
+  const edit={op:"reserve" as const,draft,expected:null,storeId,ledgerId};
   const reserved=updateBoard(emptyBoard(key),edit);
   assert.equal(reserved.drafts[0]?.pending,true);
   assert.throws(()=>updateBoard(reserved,edit));
   assert.throws(()=>updateBoard(reserved,{op:"drop",id:draft.id,expected:reserved.drafts[0]!.revision}));
-  const ack={op:"ack" as const,id:draft.id,task:"task-1",storeId};
+  const ack={op:"ack" as const,id:draft.id,task:"task-1",storeId,ledgerId};
+  assert.throws(()=>updateBoard(reserved,{...ack,ledgerId:"4".repeat(64)}));
   assert.throws(()=>updateBoard(reserved,{...ack,storeId:"2".repeat(64)}));
   const done=updateBoard(reserved,ack);
   assert.equal(done.drafts.length,0);
   assert.equal(updateBoard(done,ack),done);
   assert.throws(()=>updateBoard(done,{...ack,task:"task-2"}));
   assert.throws(()=>updateBoard(done,edit));
-  assert.deepEqual(done.receipts,[{id:draft.id,task:"task-1",storeId}]);
+  assert.deepEqual(done.receipts,[{id:draft.id,task:"task-1",storeId,ledgerId}]);
   assert.ok(!JSON.stringify(done).includes(draft.detail));
 });
 
@@ -54,11 +56,12 @@ test("C06 · 各环境、项目与工作区隔离，其他窗口的旧修改不�
   assert.equal(next.drafts[0]?.detail,"新版本");
   assert.equal(data.drafts[0]?.detail,draft.detail);
   assert.throws(()=>updateBoard(emptyBoard(key),{...save,draft:{...draft,title:" "}}));
-  assert.deepEqual(parseSnapshot({storeId,updated:11,tasks:[task]}).tasks,[task]);
+  assert.deepEqual(parseSnapshot({storeId,ledgerId,updated:11,tasks:[task]}).tasks,[task]);
+  assert.equal(parseSnapshot({storeId,ledgerId:null,updated:11,tasks:[]}).ledgerId,null);
   assert.throws(()=>parseSnapshot({updated:11,tasks:[task]}));
-  assert.throws(()=>parseSnapshot({storeId,updated:11,tasks:[task,task]}));
-  assert.throws(()=>parseSnapshot({storeId,updated:11,tasks:[{...task,acceptance:"ok"}]}));
-  assert.throws(()=>parseSnapshot({storeId,updated:11,tasks:[{...task,attempts:[null]}]}));
+  assert.throws(()=>parseSnapshot({storeId,ledgerId,updated:11,tasks:[task,task]}));
+  assert.throws(()=>parseSnapshot({storeId,ledgerId,updated:11,tasks:[{...task,acceptance:"ok"}]}));
+  assert.throws(()=>parseSnapshot({storeId,ledgerId,updated:11,tasks:[{...task,attempts:[null]}]}));
 });
 
 test("C07 · 重复提醒只保留最近一条，已读不触碰原审批或任何尝试状态",()=>{
@@ -79,7 +82,7 @@ test("C02/C03 · 私人路径、连接码或超长内容不进入跨窗口存储
   const data=emptyBoard(key);
   for(const detail of ["C:\\Users\\example\\test","42124."+"a".repeat(64),"a".repeat(2001),"授权码：example"]){
     for(const op of ["save","reserve"] as const)
-      assert.throws(()=>updateBoard(data,{op,draft:{...draft,detail},expected:null,storeId}));
+      assert.throws(()=>updateBoard(data,{op,draft:{...draft,detail},expected:null,storeId,ledgerId}));
   }
   assert.deepEqual(data,emptyBoard(key));
 });

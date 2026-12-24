@@ -8,7 +8,7 @@ import { loadDefaults, resolveDefault } from "./modelDefaults";
 import { namespace } from "./rooms";
 import type { Persona, Vault } from "./storage";
 import {
-  createFloor, meetingLimits, meetingModes, meetingReceipt, meetingStates, meetingText,
+  createFloor, meetingLimits, meetingModes, meetingOutline, meetingReceipt, meetingStates, meetingTask, meetingText,
   participantsPending, planMeeting, queuedPhase,
   type Floor, type MeetingMode, type MeetingReceipt, type MeetingSnapshot, type Speaker,
 } from "./meetingState";
@@ -34,7 +34,6 @@ const pair = (value: BotModel) => JSON.stringify([value.instanceId,value.model])
 const modelText = (value: BotModel) => [value.instanceId,value.model,
   ...Object.entries(value.options??{}).map(([k,v])=>k+"="+String(v))].join(" · ");
 const joinText = (old:string,next:string) => old ? old+"\n\n"+next : next;
-const title = (value:string) => Array.from(value.trim().split("\n")[0]??"").slice(0,90).join("") || "会议结论";
 const receiptKey = (place:BotPlace) => "bot:meeting:1:"+namespace(place);
 const changed="其他窗口已更新会议记录。请先关闭并重新核对，不会自动重发。";
 
@@ -44,7 +43,10 @@ function readLast(key:string) {
     if(raw===null)return {raw,receipt:null,error:""};
     const receipt=JSON.parse(raw) as MeetingReceipt;
     if(!receipt || typeof receipt.id!=="string" || ![receipt.check,receipt.used,receipt.confirmed,receipt.time]
-      .every(v=>Number.isSafeInteger(v)&&v>=0)) throw Error();
+      .every(v=>Number.isSafeInteger(v)&&v>=0) || receipt.used>meetingLimits.calls ||
+      receipt.check+receipt.confirmed>receipt.used || (receipt.pendingIds!==undefined&&(
+        !Array.isArray(receipt.pendingIds)||receipt.pendingIds.length!==receipt.check||
+        receipt.pendingIds.some(id=>typeof id!=="string"||!/^[a-f0-9]{8}$/u.test(id))))) throw Error();
     return {raw,receipt,error:""};
   } catch {
     return {raw:null,receipt:null,error:"无法核实上次会议的记录。请先检查本机存储，仍可整理草稿。"};
@@ -104,6 +106,7 @@ function MeetingDialog(p:Props) {
   const [summary,setSummary]=useState(false);
   const [excerpt,setExcerpt]=useState("");
   const [draft,setDraft]=useState("");
+  const [taskTitle,setTaskTitle]=useState<string|null>(null);
   const [agreed,agree]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,warn]=useState("");
@@ -131,7 +134,8 @@ function MeetingDialog(p:Props) {
   const inProgress=busy||!!view?.running;
   const receiving=!!view?.turns.some(t=>t.state==="running"||t.state==="stopping");
   const managerNext=!!next?.summary;
-  const manualAvailable=!inProgress&&!!question.trim();
+  const task=meetingTask(question,taskTitle,draft);
+  const manualAvailable=!inProgress&&!task.problem;
   const canPreview=(modeDirect?people.length===1:people.length>=2)&&!!question.trim()&&
     material.length<=meetingLimits.material&&people.length===selected.length;
 
@@ -225,7 +229,7 @@ function MeetingDialog(p:Props) {
   function prepareTask() {
     if(!manualAvailable||transferring.current)return;
     transferring.current=true;
-    p.onTask({id:view?.id??draftId,title:title(question),detail:draft.trim()||question.trim(),
+    p.onTask({id:view?.id??draftId,title:task.title,detail:task.detail,
       source:"会议室 · "+meetingModes[mode]});
   }
 
@@ -256,7 +260,10 @@ function MeetingDialog(p:Props) {
       {!view?<div className="t3bm-setup">
         {last.receipt&&<p className={last.receipt.check?"t3bm-warning":"t3bm-hint"} role="status">
           上次会议预留 {last.receipt.used} 次，收到 {last.receipt.confirmed} 份回答。
-          {last.receipt.check? "仍有 "+last.receipt.check+" 次待核实，请先查看 T3 原生记录。不会自动重发。":""}
+          {last.receipt.check>0&&<>仍有 {last.receipt.check} 次待核实。请在 T3 项目列表查找标题以「Bot 讨论」开头的对话。
+            {last.receipt.pendingIds?.length?<span className="t3bm-lookup">标题末尾编号
+              {last.receipt.pendingIds.map((id,i)=><code key={i}>{id}</code>)}</span>:null}
+            这里不会自动重发。</>}
         </p>}
         {!p.directOnly&&<nav aria-label="讨论方式">
           {modes.map(key=><button key={key} type="button" aria-pressed={mode===key} onClick={()=>selectMode(key)}>{meetingModes[key]}</button>)}
@@ -349,9 +356,16 @@ function MeetingDialog(p:Props) {
       </>}
       {!inProgress&&<details className="t3bm-details" open={!!draft||!!view&&!next}>
         <summary><ClipboardList size={14}/> 手工整理任务草案</summary>
+        <label className="t3bm-task-title">任务标题
+          <input aria-label="会议任务标题" value={taskTitle??task.title} placeholder="默认使用议题首行，可在这里修改"
+            onChange={e=>setTaskTitle(e.target.value)}/>
+        </label>
         <textarea aria-label="会议任务草案" rows={4} value={draft} maxLength={meetingLimits.material}
           onChange={e=>setDraft(e.target.value)} placeholder="写下共识、分歧、待确认事项或下一步。留空时只带入议题。"/>
+        <small>{draft.trim()?"任务说明":"使用议题作为说明"} · {task.detail.length} / 2000</small>
+        {task.problem&&(question||draft||taskTitle!==null)&&<p className="t3bm-warning" role="alert">{task.problem}</p>}
         <div className="t3bm-links">
+          <button type="button" onClick={()=>append(meetingOutline,"draft")}>追加空白模板</button>
           <button type="button" disabled={!manualAvailable} onClick={prepareTask}>转为任务草案</button>
         </div>
         <small>只交给任务编辑器，需另行确认登记。关闭后不会保留会议正文或草案。</small>

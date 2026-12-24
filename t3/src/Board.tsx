@@ -15,7 +15,8 @@ type Tab="tasks"|"inbox";
 type Props={place:BotPlace;vault:Vault;initial:Tab;draft:TaskDraft|null;onClose:()=>void;
   alerts:NativeAlert[];onOpen:(id:string)=>void;canConnect:boolean};
 type Focus={mode:"task";id:string}|{mode:"draft";id:string}|null;
-type Editor = { draft:TaskDraft; expected:string|null; confirming:boolean; retry:boolean; storeId?:string|undefined };
+type Editor = { draft:TaskDraft; expected:string|null; confirming:boolean; retry:boolean; storeId?:string|undefined;
+  ledgerId?:string|null|undefined; rejected:boolean };
 type View = ReturnType<typeof useBoardData>;
 type Run = (fn:()=>Promise<void>)=>Promise<void>;
 type Control={busy:boolean;run:Run};
@@ -38,7 +39,7 @@ function inGroup(task:BoardTask,filter:Filter){
 }
 function edit(draft:TaskDraft,saved?:SavedDraft):Editor {
   return { draft:saved?draftFields(saved):draft, expected:saved?.revision??null, confirming:false,
-    retry:!!saved?.pending,storeId:saved?.storeId };
+    retry:!!saved?.pending,storeId:saved?.storeId,ledgerId:saved?.ledgerId,rejected:!!saved?.rejected };
 }
 function openDraft(data:BoardData,draft:TaskDraft|null):Editor|null {
   if(!draft||data.receipts.some(r=>r.id===draft.id))return null;
@@ -99,16 +100,17 @@ function BoardDialog({place,vault,initial,draft,onClose,alerts,onOpen,canConnect
     pane.current?.focus();
     return ()=>{if(returnTo.current?.isConnected)returnTo.current.focus()};
   },[]);
-  async function saveDraft(current:Editor){
-    const updated=await writeBoard(key,{op:"save",draft:current.draft,expected:current.expected});
+  async function saveDraft(current:Editor,copy=false){
+    const updated=await writeBoard(key,{op:"save",draft:copy?{...current.draft,id:crypto.randomUUID()}:current.draft,
+      expected:copy?null:current.expected});
     setEditor(null);toTasks();select({mode:"draft",id:updated.drafts[0]!.id});
-    notify("已保存到此项目的本机草案。未登记，未执行。");
+    notify(copy?"已另存为新草案，原稿保留。新编号需另行确认登记。":"已保存到此项目的本机草案。未登记，未执行。");
   }
   async function register(current:Editor){
     if(!connected)throw Error("请先连接并核对任务来源。");
     try{
       if(!current.storeId)throw Error("无法核对原任务库，请先检查原登记。");
-      const id=await registerDraft(place,current.draft,current.expected,current.retry,current.storeId);
+      const id=await registerDraft(place,current.draft,current.expected,current.retry,current.storeId,current.ledgerId);
       setEditor(null);toTasks(id);notify("已登记到任务记录。未派工，未修改项目文件。");
     }catch(error){
       const latestDraft=loadBoard(key).drafts.find(d=>d.id===current.draft.id);
@@ -166,7 +168,8 @@ function BoardDialog({place,vault,initial,draft,onClose,alerts,onOpen,canConnect
     {(issue||error)&&<div className="t3board-status" role="alert">{issue||error}</div>}
     {info&&<div className="t3board-status" role="status">{info}</div>}
     {editor?<DraftForm editor={editor} set={setEditor} back={back} storeId={connected&&!issue?latest?.storeId:undefined}
-      disabled={busy||!!issue} onSave={()=>void run(()=>saveDraft(editor))} onRegister={()=>void run(()=>register(editor))}/>:
+      ledgerId={latest?.ledgerId} disabled={busy||!!issue} onSave={copy=>void run(()=>saveDraft(editor,copy))}
+      onRegister={()=>void run(()=>register(editor))}/>:
     tab==="inbox"?<Inbox view={view} filter={alertFilter} choose={chooseAlert} control={control}
       onOpen={onOpen} openTask={toTasks}/>:
     <>
@@ -208,11 +211,13 @@ function BoardDialog({place,vault,initial,draft,onClose,alerts,onOpen,canConnect
   </section>;
 }
 
-function DraftForm({editor,set,back,storeId,disabled,onSave,onRegister}:{
-  editor:Editor;set:(v:Editor)=>void;back:()=>void;storeId:string|undefined;disabled:boolean;onSave:()=>void;onRegister:()=>void;
+function DraftForm({editor,set,back,storeId,ledgerId,disabled,onSave,onRegister}:{
+  editor:Editor;set:(v:Editor)=>void;back:()=>void;storeId:string|undefined;ledgerId:string|null|undefined;
+  disabled:boolean;onSave:(copy:boolean)=>void;onRegister:()=>void;
 }){
   const {draft,confirming,retry}=editor;
-  const mismatch=!!storeId&&(retry||confirming)&&storeId!==editor.storeId;
+  const mismatch=!!storeId&&(retry||confirming)&&(storeId!==editor.storeId||
+    ((!retry||editor.ledgerId!=null)&&editor.ledgerId!==ledgerId));
   const connected=!!storeId&&!mismatch;
   const readonly=disabled||confirming||retry;
   const valid=!!draft.title.trim()&&draft.title.length<=120&&draft.detail.length<=2000&&draft.source.length<=120;
@@ -231,10 +236,12 @@ function DraftForm({editor,set,back,storeId,disabled,onSave,onRegister}:{
       !connected&&<small>连接本机任务记录后才可登记。</small>}
     <footer>
       <button type="button" disabled={disabled} onClick={back}>{confirming?"上一步":"取消"}</button>
-      {!retry&&!confirming&&<button type="button" disabled={disabled||!valid} onClick={onSave}
+      {!retry&&!confirming&&editor.rejected&&<button type="button" disabled={disabled||!valid}
+        onClick={()=>onSave(true)}>另存为新草案</button>}
+      {!retry&&!confirming&&<button type="button" disabled={disabled||!valid} onClick={()=>onSave(false)}
         className={connected?"":"t3board-main"}>保存本机草案</button>}
       {connected&&<button type="button" className="t3board-main" disabled={!valid||disabled}
-        onClick={confirming?onRegister:()=>set({...editor,confirming:true,storeId})}>
+        onClick={confirming?onRegister:()=>set({...editor,confirming:true,storeId,ledgerId:retry?editor.ledgerId:ledgerId})}>
         {confirming?(retry?"按原编号重试":"确认登记"):(retry?"核对原登记":"预览登记")}</button>}
     </footer>
   </div>;

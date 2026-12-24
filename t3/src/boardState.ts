@@ -13,7 +13,7 @@ export type BoardTask = {
   artifact?:string; attempts?:{id:string;state:string;updated?:number}[];
   acceptance?:"pending"|"failed"|"verified"|"gap"; evidence?:string[];
 };
-export type BoardSnapshot = {storeId:string; tasks:BoardTask[]; updated:number};
+export type BoardSnapshot = {storeId:string; ledgerId:string|null; tasks:BoardTask[]; updated:number};
 const validStore = (id:unknown):id is string => typeof id==="string" && /^[a-f0-9]{64}$/u.test(id);
 export const taskNames = {
   registered:"已登记", queued:"排队中", active:"进行中", waiting:"等待中", completed:"已完成", cancelled:"已取消",
@@ -47,9 +47,10 @@ function taskOK(row:unknown):row is BoardTask {
       record(a)&&idOK(a.id)&&validText(a.state,64)&&(a.updated===undefined||timestamp(a.updated)))&&uniqueIds(row.attempts)));
 }
 export function parseSnapshot(value:unknown):BoardSnapshot {
-  if(!record(value)||!validStore(value.storeId)||!timestamp(value.updated)||!Array.isArray(value.tasks)||
+  if(!record(value)||!validStore(value.storeId)||(value.ledgerId!==null&&!validStore(value.ledgerId))||
+     !timestamp(value.updated)||!Array.isArray(value.tasks)||
      !value.tasks.every(taskOK)||!uniqueIds(value.tasks)) throw Error("未能核对任务列表。");
-  return {storeId:value.storeId,tasks:[...value.tasks].sort((a,b)=>b.updated-a.updated),updated:value.updated};
+  return {storeId:value.storeId,ledgerId:value.ledgerId,tasks:[...value.tasks].sort((a,b)=>b.updated-a.updated),updated:value.updated};
 }
 
 // Only the source can verify the current artifact. A successful attempt is
@@ -92,9 +93,10 @@ export function boardEvents(tasks:BoardTask[], native:NativeAlert[], storeId="")
 }
 
 // Missing storeId on an old pending reservation never permits replay.
-export type SavedDraft = TaskDraft & {revision:string; updated:number; pending:boolean; storeId?:string};
+export type SavedDraft = TaskDraft & {revision:string; updated:number; pending:boolean; storeId?:string;
+  ledgerId?:string|null; rejected?:boolean};
 export type BoardData = {
-  version:1; key:string; drafts:SavedDraft[]; receipts:{id:string;task:string;storeId?:string}[];
+  version:1; key:string; drafts:SavedDraft[]; receipts:{id:string;task:string;storeId?:string;ledgerId?:string}[];
   read:string[]; desktop:boolean;
 };
 export const boardKey=(place:VaultScope)=>"bot:board:1:"+namespace(place);
@@ -128,17 +130,20 @@ export function loadBoard(key:string):BoardData {
     const x=JSON.parse(raw) as BoardData;
     if(x.version===1&&x.key===key&&typeof x.desktop==="boolean"&&Array.isArray(x.drafts)&&
        x.drafts.every(d=>validDraft(d)&&idOK(d.revision)&&timestamp(d.updated)&&typeof d.pending==="boolean"&&
-         (d.storeId===undefined||(d.pending&&validStore(d.storeId))))&&
+         (d.storeId===undefined||(d.pending&&validStore(d.storeId)))&&
+         (d.ledgerId===undefined||(d.pending&&(d.ledgerId===null||validStore(d.ledgerId))))&&
+         (d.rejected===undefined||(!d.pending&&d.rejected===true)))&&
        Array.isArray(x.receipts)&&x.receipts.every(r=>idOK(r.id)&&idOK(r.task)&&
-         (r.storeId===undefined||validStore(r.storeId)))&&uniqueIds([...x.drafts,...x.receipts])&&
+         (r.storeId===undefined||validStore(r.storeId))&&(r.ledgerId===undefined||validStore(r.ledgerId)))&&
+       uniqueIds([...x.drafts,...x.receipts])&&
        Array.isArray(x.read)&&x.read.every(k=>validText(k,4096)))return x;
   }catch{ /* Do not echo storage content. */ }
   throw Error(storageError);
 }
 
 type Edit = {op:"save";draft:TaskDraft;expected:string|null} |
-  {op:"reserve";draft:TaskDraft;expected:string|null;storeId:string} |
-  {op:"drop";id:string;expected:string} | {op:"ack";id:string;task:string;storeId:string} |
+  {op:"reserve";draft:TaskDraft;expected:string|null;storeId:string;ledgerId:string|null} |
+  {op:"drop";id:string;expected:string} | {op:"ack";id:string;task:string;storeId:string;ledgerId:string} |
   {op:"rejected";id:string;expected:string;storeId:string} |
   {op:"read";keys:string[]} | {op:"desktop";enabled:boolean};
 const conflict="草案已在其他窗口变更。请先复制当前内容，再重新打开核对。";
@@ -153,15 +158,17 @@ export function updateBoard(data:BoardData, edit:Edit):BoardData {
   const prior=data.drafts.find(d=>d.id===id);
   const receipt=data.receipts.find(r=>r.id===id);
   if(edit.op==="ack"){
-    if(!validStore(edit.storeId))throw Error("无法核对任务库。");
-    if(receipt?.task===edit.task&&receipt.storeId===edit.storeId)return data;
-    if(!prior?.pending||prior.storeId!==edit.storeId||!idOK(edit.task))throw Error("登记回执无法核对。");
-    return {...data,drafts:data.drafts.filter(d=>d.id!==id),receipts:[...data.receipts,{id,task:edit.task,storeId:edit.storeId}]};
+    if(!validStore(edit.storeId)||!validStore(edit.ledgerId))throw Error("无法核对任务库。");
+    if(receipt?.task===edit.task&&receipt.storeId===edit.storeId&&receipt.ledgerId===edit.ledgerId)return data;
+    if(!prior?.pending||prior.storeId!==edit.storeId||(prior.ledgerId!=null&&prior.ledgerId!==edit.ledgerId)||
+       !idOK(edit.task))throw Error("登记回执无法核对。");
+    return {...data,drafts:data.drafts.filter(d=>d.id!==id),receipts:[
+      ...data.receipts,{id,task:edit.task,storeId:edit.storeId,ledgerId:edit.ledgerId}]};
   }
   if(edit.op==="rejected"){
     if(!validStore(edit.storeId)||!prior?.pending||prior.revision!==edit.expected||prior.storeId!==edit.storeId)
       throw Error(conflict);
-    const released={...draftFields(prior),revision:crypto.randomUUID(),updated:Date.now(),pending:false};
+    const released={...draftFields(prior),revision:crypto.randomUUID(),updated:Date.now(),pending:false,rejected:true};
     return {...data,drafts:data.drafts.map(d=>d.id===id?released:d)};
   }
   if(receipt)throw Error("该草案已登记，请查看已有任务。");
@@ -171,9 +178,10 @@ export function updateBoard(data:BoardData, edit:Edit):BoardData {
   if(edit.op==="drop")return {...data,drafts};
   const draft=draftFields(edit.draft);
   checkDraft(draft);
-  if(edit.op==="reserve"&&!validStore(edit.storeId))throw Error("无法核对任务库。");
+  if(edit.op==="reserve"&&(!validStore(edit.storeId)||(edit.ledgerId!==null&&!validStore(edit.ledgerId))))
+    throw Error("无法核对任务库。");
   const next={...draft,revision:crypto.randomUUID(),updated:Date.now(),pending:edit.op==="reserve",
-    ...(edit.op==="reserve"?{storeId:edit.storeId}:{})};
+    ...(edit.op==="reserve"?{storeId:edit.storeId,ledgerId:edit.ledgerId}:prior?.rejected?{rejected:true}:{})};
   return {...data,drafts:[next,...drafts]};
 }
 

@@ -57,6 +57,69 @@ it("点名仅发送给点击的对象。未确认监督模式时保持草案，�
   }finally{localStorage.removeItem(key)}
 });
 
+it("轮流讨论可调整顺序，每一步只发给一人，重开后可按短编号核实丢失回执",async()=>{
+  const props=example();
+  const key="bot:meeting:1:"+namespace(props.place);
+  send.mockResolvedValueOnce("上一位的私有回答").mockResolvedValueOnce("本轮结论")
+    .mockRejectedValueOnce(Object.assign(Error("不显示本机错误"),{code:"UNKNOWN"}));
+  try{
+    await using ui=await render(<Meeting {...props}/>,{router:false,locale:false});
+    await userEvent.click(ui.getByRole("button",{name:"轮流讨论"}));
+    await userEvent.fill(ui.getByLabelText("议题"),"小屏字幕");
+    for(const name of ["@小岚","@阿泽"])await userEvent.click(ui.getByRole("button",{name}));
+    await userEvent.click(ui.getByRole("button",{name:"提前阿泽"}));
+    await userEvent.selectOptions(ui.getByRole("combobox",{name:"讨论轮数"}),"2");
+    await userEvent.selectOptions(ui.getByRole("combobox",{name:"调用上限"}),"3");
+    await userEvent.click(ui.getByRole("button",{name:"核对发言"}));
+    const authorize=ui.getByRole("checkbox",{name:/允许在 T3 监督模式下讨论/});
+    const advance=async(name:string)=>{
+      const button=ui.getByRole("button",{name:"发送给 "+name});
+      await expect.element(button).toBeDisabled();
+      await userEvent.click(authorize);
+      await userEvent.click(button);
+    };
+    await advance("阿泽");
+    await expect.element(ui.getByText("上一位的私有回答",{exact:true})).toBeVisible();
+    expect(send).toHaveBeenCalledTimes(1);
+    await userEvent.fill(ui.getByLabelText("只给下位成员的摘录"),"用户确认的摘录");
+    await advance("小岚");
+    await expect.element(ui.getByText("本轮结论",{exact:true})).toBeVisible();
+    await advance("阿泽");
+    await expect.element(ui.getByText("结果待核实",{exact:true})).toBeVisible();
+    expect(send.mock.calls.map(([req])=>req.roleId)).toEqual(["ze","lan","ze"]);
+    expect(send.mock.calls[1]![0].text).toContain("用户确认的摘录");
+    expect(send.mock.calls[1]![0].text).not.toContain("上一位的私有回答");
+    expect(send.mock.calls[2]![0].text).not.toContain("用户确认的摘录");
+    const suffix=send.mock.calls[2]![0].operationId.slice(0,8);
+    await ui.rerender(<Meeting key="reopen" {...props}/>);
+    await expect.element(ui.getByText(suffix,{exact:true})).toBeVisible();
+    expect(localStorage.getItem(key)).not.toMatch(/小屏字幕|共享|小岚|阿泽|演示项目|本轮结论|私人资料/);
+    expect(send).toHaveBeenCalledTimes(3);
+  }finally{localStorage.removeItem(key)}
+},30000);
+
+it("会议转任务先编辑，超长内容被保留，空白模板追加而不覆盖原稿",async()=>{
+  const props=example();
+  await using ui=await render(<Meeting {...props}/>,{router:false,locale:false});
+  await userEvent.fill(ui.getByLabelText("议题"),"预览演练");
+  await userEvent.click(ui.getByText("手工整理任务草案"));
+  const text=ui.getByLabelText("会议任务草案");
+  const transfer=ui.getByRole("button",{name:"转为任务草案"});
+  const long="文".repeat(2050);
+  await userEvent.fill(text,long);
+  await expect.element(text).toHaveValue(long);
+  await expect.element(transfer).toBeDisabled();
+  await expect.element(ui.getByRole("alert")).toHaveTextContent("任务说明超过 2000 字。原稿已保留，请删减后再转交。");
+  await userEvent.fill(text,"保留草稿");
+  await userEvent.click(ui.getByRole("button",{name:"追加空白模板"}));
+  await userEvent.fill(ui.getByLabelText("会议任务标题"),"精简标题");
+  await userEvent.click(transfer);
+  expect(props.onTask).toHaveBeenCalledTimes(1);
+  expect(props.onTask.mock.calls[0]![0]).toMatchObject({title:"精简标题",
+    detail:"保留草稿\n\n【共识】\n\n【分歧】\n\n【缺失证据】\n\n【未回应成员】\n\n【待选项】"});
+  expect(send).not.toHaveBeenCalled();
+});
+
 it("独立评审结果由用户逐项选择，汇总需要再次确认，修改摘录后取消勾选",async()=>{
   const props=example();
   const key="bot:meeting:1:"+namespace(props.place);

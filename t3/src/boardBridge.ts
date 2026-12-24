@@ -33,7 +33,8 @@ export async function syncBoard(place:VaultScope, pairing?:string) {
   try{
     const latest=parseSnapshot(await exchange<unknown>(place,feed.code,{op:"board.read"}));
     if(!active())return;
-    if(feed.latest&&feed.latest.storeId!==latest.storeId)throw Error(mismatch);
+    if(feed.latest&&(feed.latest.storeId!==latest.storeId||
+      (feed.latest.ledgerId!==null&&feed.latest.ledgerId!==latest.ledgerId)))throw Error(mismatch);
     feed.latest=latest;
     feed.offline=false;
   }catch{
@@ -47,20 +48,22 @@ export async function syncBoard(place:VaultScope, pairing?:string) {
   }
 }
 
-export async function registerDraft(place:VaultScope,draft:TaskDraft,expected:string|null,retry=false,previewStore?:string) {
+export async function registerDraft(place:VaultScope,draft:TaskDraft,expected:string|null,retry=false,previewStore?:string,previewLedger?:string|null) {
   const key=boardKey(place);
   const feed=sources.get(key);
   if(!feed?.latest||feed.offline)throw Error(offline);
   const storeId=feed.latest.storeId;
+  const ledgerId=feed.latest.ledgerId;
+  if(previewLedger!==undefined&&previewLedger!==ledgerId&&!(retry&&previewLedger===null))throw Error(mismatch);
   if(previewStore!==undefined&&previewStore!==storeId)throw Error(mismatch);
   const register=async()=>{
     if(sources.get(key)!==feed||feed.offline)throw Error(offline);
     let reserved:SavedDraft|undefined;
     if(retry){
       reserved=loadBoard(key).drafts.find(d=>d.id===draft.id&&d.revision===expected&&d.pending);
-      if(reserved?.storeId!==storeId)throw Error(mismatch);
+      if(reserved?.storeId!==storeId||(reserved.ledgerId!=null&&reserved.ledgerId!==ledgerId))throw Error(mismatch);
     }else{
-      const updated=await writeBoard(key,{op:"reserve",draft,expected,storeId});
+      const updated=await writeBoard(key,{op:"reserve",draft,expected,storeId,ledgerId});
       reserved=updated.drafts.find(d=>d.id===draft.id&&d.pending);
     }
     if(!reserved||sources.get(key)!==feed||feed.latest?.storeId!==storeId)throw Error(uncertain);
@@ -68,16 +71,16 @@ export async function registerDraft(place:VaultScope,draft:TaskDraft,expected:st
     try{
       // Only the confirmed draft crosses the bridge. No execution, memory,
       // model, permission or working-directory fields are accepted.
-      const result=await exchange<{id:string;storeId:string}>(place,feed.code,
-        {op:"board.register",storeId,draft:draftFields(reserved)});
+      const result=await exchange<{id:string;storeId:string;ledgerId:string}>(place,feed.code,
+        {op:"board.register",storeId,ledgerId:reserved.ledgerId??null,...(retry?{retry:true}:{}),draft:draftFields(reserved)});
       id=result.id;
-      if(sources.get(key)!==feed||result.storeId!==storeId)throw Error(uncertain);
-      await writeBoard(key,{op:"ack",id:reserved.id,task:id,storeId});
+      if(sources.get(key)!==feed||result.storeId!==storeId||(ledgerId!==null&&ledgerId!==result.ledgerId))throw Error(uncertain);
+      await writeBoard(key,{op:"ack",id:reserved.id,task:id,storeId,ledgerId:result.ledgerId});
     }catch(error){
       // An explicit refusal of a retry says nothing about the first write.
       if(!retry&&error instanceof Error&&"code" in error&&error.code==="REJECTED"){
         await writeBoard(key,{op:"rejected",id:reserved.id,expected:reserved.revision,storeId});
-        throw Object.assign(Error("登记被拒绝，草案已保留，可继续编辑或移除。"),{code:"REJECTED"});
+        throw Object.assign(Error("登记被拒绝。"+error.message+" 草案已保留，可继续编辑或移除。"),{code:"REJECTED"});
       }
       if(sources.get(key)===feed){feed.offline=true;changed(key)}
       throw Error(uncertain);

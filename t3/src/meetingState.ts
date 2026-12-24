@@ -40,8 +40,28 @@ export type MeetingSnapshot = {
 export type MeetingDispatch = {
   roleId: string; model: BotModel; text: string; operationId: string; signal: AbortSignal;
 };
-export type MeetingReceipt = { id: string; used: number; confirmed: number; check: number; time: number };
+export type MeetingReceipt = {
+  id:string; used:number; confirmed:number; check:number; time:number;
+  // Older receipts have counts only. These suffixes match native "Bot 讨论" titles.
+  pendingIds?:string[];
+};
 type Dispatch = (request: MeetingDispatch) => Promise<string>;
+
+export const meetingOutline = ["共识","分歧","缺失证据","未回应成员","待选项"].map(v=>"【"+v+"】").join("\n\n");
+
+export function meetingTask(question:string, override:string|null, draft:string) {
+  // The board counts UTF-16 code units. Keep a generated title within its
+  // limit without splitting an emoji. Never truncate text the user edited.
+  const first=(question.trim().split(/[\r\n]/,1)[0]??"").slice(0,120).replace(/[\ud800-\udbff]$/u,"");
+  const title=(override??first).trim();
+  const detail=draft.trim()||question.trim();
+  const problem=!title||title.length>120||/[\r\n]/u.test(title) ? "请填写 120 字以内的单行标题。"
+    : detail.length>2000 ? "任务说明超过 2000 字。原稿已保留，请删减后再转交。"
+    : !detail ? "请填写议题或说明。"
+    : /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(title+detail)
+      ? "请移除任务中的控制字符。" : "";
+  return {title,detail,problem};
+}
 
 function count(value: number, max: number) {
   if (!Number.isSafeInteger(value) || value < 1 || value > max) throw Error("请核对会议人数、轮数和调用上限。");
@@ -114,9 +134,11 @@ export function meetingText(view: MeetingSnapshot, turn: MeetingTurn, excerpt=""
   ].filter(Boolean).join("\n\n");
 }
 export function meetingReceipt(view: MeetingSnapshot): MeetingReceipt {
+  const pendingIds=view.turns.filter(t=>["running","stopping","unknown"].includes(t.state))
+    .map(t=>t.id.slice(0,8));
   return {id:view.id, used:view.used, time:Date.now(),
     confirmed:view.turns.filter(t=>t.state==="answered").length,
-    check:view.turns.filter(t=>["running","stopping","unknown"].includes(t.state)).length};
+    check:pendingIds.length,pendingIds};
 }
 
 function outcome(error: unknown): TurnState {
