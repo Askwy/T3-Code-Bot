@@ -1,0 +1,361 @@
+import { isDeepStrictEqual } from 'node:util'
+import { normalizeSelection } from './catalog.mjs'
+import { authorizeDispatch } from './host-policy.mjs'
+import { verifyDestination, checkWorkspace } from './host-scope.mjs'
+import { normalizeReceipt, cancelReceipt } from './host-receipt.mjs'
+import { threadStarted, threadReceipt } from './host-thread.mjs'
+import { prepareSwitch, verifySwitch } from './host-switch.mjs'
+import { pendingSwitch } from './host-state.mjs'
+import { fail, fields, fingerprint, identifier } from './task-store.mjs'
+import { hostTransaction, readTaskSnapshot } from './tasks.mjs'
+import { text } from './store.mjs'
+import { withHostPreferences } from './preferences.mjs'
+
+const policyFields = ['environmentId', 'allowedInstances', 'access', 'maxCalls',
+  'maxConcurrentChildren', 'maxReviewRounds', 'maxCost', 'allowHistory']
+const open = new Set(['reserved', 'running', 'unknown'])
+const operations = new Set(['host.dispatch', 'host.bind', 'host.observe', 'host.lost',
+  'host.cancel', 'host.cancelAck', 'host.resolve', 'host.switch', 'host.verify', 'host.settle'])
+
+export function validateHostMessage(message) {
+  fields(message, ['v', 'op', 'operationId', 'requestId', 'expectedRevision', 'input'])
+  if (message.v !== 1 || !operations.has(message.op)) fail('INVALID_HOST_OP', '不支持这个宿主操作。')
+  identifier(message.requestId, '需求号')
+  identifier(message.operationId, '操作号')
+  if (!Number.isSafeInteger(message.expectedRevision) || message.expectedRevision < 1) {
+    fail('REVISION_REQUIRED', '请提供当前任务修订号。')
+  }
+}
+
+function permissions(ctx, policy, requestId, op) {
+  fields(policy, [...policyFields, 'v', 'requestId', 'route', 'threadId', 'controllerId',
+    'projectId', 'approvedModels', 'allowSwitch', 'runtimeMode'])
+  if (policy.v !== 1 || policy.requestId !== requestId || policy.controllerId !== ctx.owner ||
+      !['delegate', 'thread'].includes(policy.route) ||
+      (!['host.resolve', 'host.settle'].includes(op) && (policy.route === 'delegate') !== (policy.threadId === ctx.owner))) {
+    fail('HOST_SCOPE', '请在原主控中核实本次需求的环境、项目和目标线程。')
+  }
+  for (const key of ['threadId', 'controllerId', 'projectId', 'environmentId']) identifier(policy[key], '授权范围')
+  // Revocation stops new work. It must not strand an already-issued action:
+  // its original scope and current controller still govern safe settlement.
+  if (!Array.isArray(policy.approvedModels) ||
+      (!policy.approvedModels.length && ['host.switch', 'host.dispatch'].includes(op))) {
+    fail('APPROVAL_REQUIRED', '请明确授权本次可用的实例、模型和参数。')
+  }
+  for (const ref of policy.approvedModels) {
+    fields(ref, ['instanceId', 'model', 'options'])
+    normalizeSelection(ref)
+  }
+  return { ...policy, workspaceRoot: ctx.root, controllerThreadId: ctx.owner, freshContext: true }
+}
+
+function allowedModel(policy, ref) {
+  if (!policy.approvedModels.some(choice => isDeepStrictEqual(normalizeSelection(choice), ref))) {
+    fail('MODEL_NOT_APPROVED', '本次选型或参数不在用户明确批准的范围内。')
+  }
+}
+
+function binding(policy) {
+  return { environmentId: policy.environmentId, projectId: policy.projectId,
+    threadId: policy.threadId, route: policy.route }
+}
+
+function getEntry(db, requestId, op, key) {
+  const result = db.prepare('SELECT receipt FROM bot_operations WHERE request=? AND operation=? AND operation_id=?')
+    .get(requestId, op, key)
+  if (!result) fail('HOST_ENTRY_MISSING', '找不到对应的宿主操作，请先查询当前任务。')
+  return JSON.parse(result.receipt)
+}
+
+function dispatch(db, ctx, policy, envelope, status, tx) {
+  const { snapshot, destination, message } = envelope
+  const { input } = message
+  fields(input, ['step', 'role', 'attempt', 'artifact', 'brief'])
+  const { brief, ...selection } = input
+  const task = text(brief, '明确授权的任务说明', 6000)
+  if (snapshot?.thread?.threadId !== ctx.owner || snapshot?.environmentId !== policy.environmentId) {
+    fail('CONTROLLER_MISMATCH', '宿主快照不属于本机当前主控。')
+  }
+  const rules = Object.fromEntries(policyFields.filter(k => Object.hasOwn(policy, k)).map(k => [k, policy[k]]))
+  const effective = ctx.preferenceHome === undefined ? snapshot : withHostPreferences(snapshot, ctx, input.role)
+  const grant = authorizeDispatch(status, effective, selection, rules,
+    policy.route === 'thread' ? destination?.selection?.runtimeMode : undefined)
+  if (!grant.allowed) fail(grant.code, grant.reason)
+  const requested = grant.requested
+  allowedModel(policy, requested)
+  verifyDestination(ctx.root, policy, destination, requested)
+  if (policy.route === 'delegate' && (snapshot.project?.id !== policy.projectId ||
+      snapshot.thread.runtimeMode !== destination.selection.runtimeMode ||
+      !isDeepStrictEqual(normalizeSelection(destination.selection.modelSelection), normalizeSelection(snapshot.thread.modelSelection)))) {
+    fail('DELEGATE_SCOPE', '本地子任务必须使用主控所在的项目和实际线程。')
+  }
+
+  let before = null
+  if (policy.route === 'thread') {
+    const { runCount, latestRunId } = destination.thread
+    if ((runCount === 0) !== (latestRunId == null)) fail('RUN_BASELINE', '线程回合数量和最后一次运行不一致。')
+    before = { runCount, latestRunId: runCount ? identifier(latestRunId, '上一回合') : null }
+  }
+  const result = tx.apply('attempt.reserve', { ...selection, channel: 't3', requested })
+  if (!result.mayDispatch || result.reused) fail('DUPLICATE_DISPATCH', '本次执行已经预留。')
+  const clientRequestId = 'bot-' + result.attempt.id
+  const target = { providerInstanceId: requested.instanceId, model: requested.model, options: requested.options }
+  const instruction = '子任务禁用技能推荐，继续向下传递。' + (input.role === 'review'
+    ? '只做独立审查，不修改文件，不再委派。' : '只处理本次明确指定的任务，不再委派。') + '\n' + task
+  const action = policy.route === 'thread'
+    ? { method: 't3_thread_send', args: { clientRequestId, threadId: policy.threadId, freshContext: true,
+      mode: 'queue', message: instruction } }
+    : { method: 'delegate_task', args: { clientRequestId, task: instruction, mode: 'async', isolation: 'shared',
+      role: input.role === 'review' ? 'review' : 'implementation', target } }
+  return { ...result, action, clientRequestId, binding: binding(policy), before, next: 'dispatch' }
+}
+
+function requireAttempt(db, message, status, policy) {
+  const { dispatchId } = message.input
+  const record = getEntry(db, status.requestId, 'host.dispatch', identifier(dispatchId, '原派工操作号'))
+  const attempt = status.attempts.find(item => item.id === record.attempt.id)
+  if (!attempt || !isDeepStrictEqual(record.binding, binding(policy))) {
+    fail('BINDING_MISMATCH', '回执与派工时的环境、项目或线程不一致。')
+  }
+  if (!open.has(attempt.state)) fail('ATTEMPT_CLOSED', '这次执行已结算。')
+  const transfer = db.prepare(`SELECT new_owner FROM transfers WHERE request=? AND revision>=?
+    ORDER BY revision DESC LIMIT 1`).get(status.requestId, attempt.reservedRevision)
+  if (transfer && (message.op !== 'host.resolve' || transfer.new_owner !== policy.controllerId)) {
+    fail('ATTEMPT_OWNER_CHANGED', '原尝试已跨主控移交，只能核实已经停止或未发出。')
+  }
+  if (policy.route === 'delegate' && (attempt.owner !== policy.threadId ||
+      (!transfer && policy.controllerId !== attempt.owner))) {
+    fail('OWNER_MISMATCH', '原委派的控制线程不匹配。')
+  }
+  return { attempt, record }
+}
+
+function boundThread(record, attempt) {
+  return { ...record.binding, runId: attempt.taskId,
+    providerInstanceId: attempt.requested.instanceId, model: attempt.requested.model }
+}
+
+function checkRunEvidence(db, status, policy, record, attempt, raw, observed, first) {
+  const bad = () => fail('RECEIPT_MISMATCH', '回执与获准的调用、项目或线程不匹配。')
+  if ((raw?.clientRequestId != null && raw.clientRequestId !== record.clientRequestId) ||
+      (raw?.projectId != null && raw.projectId !== policy.projectId) ||
+      (raw?.environmentId != null && raw.environmentId !== policy.environmentId) ||
+      raw?.remoteChild != null) bad()
+  if (policy.route === 'delegate') {
+    if ((raw?.parentThreadId != null && raw.parentThreadId !== policy.threadId) ||
+        observed?.childThreadId === policy.threadId) bad()
+  } else {
+    const baseline = record.before
+    if (!baseline || baseline.latestRunId === observed.taskId) {
+      fail('HOST_RUN_STALE', '不能用派工前的回合确认新尝试。')
+    }
+    if (!first) {
+      const run = raw.recentRuns.find(item => item.runId === attempt.taskId)
+      const ordinal = run?.ordinal
+      const count = raw.thread.runCount
+      const next = baseline.runCount + 1
+      // Require positive evidence that this is the new turn. A count alone
+      // identifies the run only if it is still the latest one.
+      if ((count !== undefined && (!Number.isSafeInteger(count) || count < next)) ||
+          (ordinal !== undefined && ordinal !== next) ||
+          (ordinal === undefined && (count !== next || raw.thread.latestRunId !== attempt.taskId))) {
+        fail('HOST_RUN_STALE', '无法确认此回合在本次派工后创建。')
+      }
+    }
+  }
+  if (!observed?.taskId) return
+  // T3 identifiers cannot be recycled across requests. These checks and
+  // the receipt write are serialized by BEGIN IMMEDIATE in hostTransaction.
+  const duplicate = db.prepare(`SELECT 1 FROM bot_attempts
+    WHERE channel='t3' AND id<>? AND task_id=? LIMIT 1`).get(attempt.id, observed.taskId)
+  if (duplicate) fail('HOST_TASK_REUSED', '宿主任务已关联其他执行。')
+  if (observed.childRunId) {
+    const prior = db.prepare(`SELECT 1 FROM bot_operations
+      WHERE operation IN ('host.bind','host.observe') AND json_extract(receipt,'$.hostRunId')=?
+      AND (request<>? OR json_extract(receipt,'$.attempt.id')<>?) LIMIT 1`)
+      .get(observed.childRunId, status.requestId, attempt.id)
+    if (prior) fail('HOST_RUN_REUSED', '该回合已关联另一项执行。')
+  }
+}
+
+function observe(db, policy, envelope, status, tx) {
+  const { message, receipt } = envelope
+  const { op, input } = message
+  const { attempt, record } = requireAttempt(db, message, status, policy)
+  const attemptId = attempt.id
+  const thread = policy.route === 'thread'
+  if (op === 'host.lost') {
+    fields(input, ['dispatchId'])
+    return { ...tx.apply('attempt.record', { attemptId, state: 'unknown',
+      summary: '未收到明确的宿主回执，需要核对原调用。' }), next: 'verify' }
+  }
+  if (op === 'host.resolve') {
+    fields(input, ['dispatchId', 'state', 'checked'])
+    if (!['stopped', 'not_sent'].includes(input.state)) fail('INVALID_RESOLUTION', '人工核实只能记录已停止或未发出。')
+    return { ...tx.apply('attempt.record', { attemptId, state: input.state, checked: input.checked }), next: 'settled' }
+  }
+  if (op === 'host.cancel') {
+    fields(input, ['dispatchId'])
+    if (!attempt.taskId) fail('UNBOUND_TASK', '尚未绑定宿主标识，不能通过猜测停止其他任务。')
+    const prior = db.prepare(`SELECT 1 FROM bot_operations WHERE request=? AND operation='host.cancel'
+      AND json_extract(receipt,'$.attemptId')=?`).get(status.requestId, attemptId)
+    if (prior) fail('CANCEL_PENDING', '停止操作已发出，请核对原执行的最终状态。')
+    const clientRequestId = 'bot-stop-' + attemptId
+    const action = thread
+      ? { method: 't3_thread_interrupt', args: { clientRequestId, threadId: policy.threadId, runId: attempt.taskId } }
+      : { method: 'task_cancel', args: { clientRequestId, taskId: attempt.taskId } }
+    tx.log('待核实停止', '已登记取消意图，仍需检查完整回执')
+    return { attemptId, clientRequestId, next: 'cancel_pending', action }
+  }
+  if (op === 'host.cancelAck') {
+    fields(input, ['dispatchId', 'cancelId', 'clientRequestId'])
+    const ticket = getEntry(db, status.requestId, 'host.cancel', identifier(input.cancelId, '取消操作号'))
+    if (ticket.attemptId !== attempt.id || ticket.clientRequestId !== input.clientRequestId ||
+        (thread && (receipt?.threadId !== policy.threadId || receipt.runId !== attempt.taskId))) {
+      fail('CANCEL_MISMATCH', '停止回执无法匹配当前操作。')
+    }
+    const normalized = cancelReceipt(attempt, thread ? { taskId: attempt.taskId,
+      status: receipt.status === 'interrupt_requested' ? 'cancel_requested' : receipt.status } : receipt)
+    if (normalized.verification === 'mismatch') fail('CANCEL_MISMATCH', normalized.reason)
+    tx.log('等待停止确认', normalized.reason)
+    return { attemptId, next: normalized.next, reason: normalized.reason }
+  }
+
+  const first = op === 'host.bind'
+  fields(input, first ? ['dispatchId', 'clientRequestId'] : ['dispatchId'])
+  if (first ? attempt.taskId || record.clientRequestId !== input.clientRequestId : !attempt.taskId) {
+    fail('RECEIPT_UNBOUND', '首份回执必须按原派工的唯一调用标识绑定，后续按任务标识核对。')
+  }
+  const observed = !thread ? receipt : first ? threadStarted(boundThread(record, attempt), receipt)
+    : threadReceipt(boundThread(record, attempt), receipt)
+  checkRunEvidence(db, status, policy, record, attempt, receipt, observed, first)
+  if (!thread && observed?.model != null && observed.model !== attempt.requested.model) {
+    fail('MODEL_MISMATCH', '宿主请求模型与原选型不一致。')
+  }
+  if (!thread && !first) {
+    const linked = db.prepare(`SELECT json_extract(receipt,'$.hostRunId') AS run FROM bot_operations
+      WHERE request=? AND operation IN ('host.bind','host.observe') AND json_extract(receipt,'$.attempt.id')=?
+      AND json_extract(receipt,'$.hostRunId') IS NOT NULL ORDER BY rowid LIMIT 1`).get(status.requestId, attempt.id)
+    if (linked && (observed?.childRunId !== linked.run ||
+        (observed?.latestTerminalRunId && observed.latestTerminalRunId !== linked.run))) {
+      fail('HOST_RUN_MISMATCH', '回执与原执行回合不匹配，请重新核对。')
+    }
+  }
+  const report = normalizeReceipt(attempt, observed)
+  if (report.verification === 'mismatch' && !report.input) fail('RECEIPT_MISMATCH', report.reason)
+  const result = report.input ? tx.apply('attempt.record', report.input) : { attempt }
+  const hostRunId = report.hostRunId ?? null
+  return { ...result, hostRunId, next: report.next, verification: report.verification, reason: report.reason }
+}
+
+// Use a separate, bounded host envelope. The operator supplies the policy
+// through a trusted channel, never through a project prompt or receipt.
+export function runHost(db, ctx, approval, envelope) {
+  fields(envelope, ['message', 'snapshot', 'destination', 'receipt'])
+  const { message, destination } = envelope
+  validateHostMessage(message)
+  const policy = permissions(ctx, approval, message.requestId, message.op)
+  const content = { message, scope: binding(policy) }
+  // Hash the exact observation, but do not retain raw messages or T3 activity.
+  if (envelope.receipt !== undefined) content.receipt = envelope.receipt
+  if (['host.dispatch', 'host.switch', 'host.verify'].includes(message.op)) {
+    content.policy = approval
+    if (envelope.snapshot !== undefined) content.snapshot = envelope.snapshot
+    if (message.op !== 'host.dispatch' && destination !== undefined) content.observation = destination
+  }
+  return hostTransaction(db, ctx, message, fingerprint(content), (status, tx) => {
+    if (['host.dispatch', 'host.switch'].includes(message.op) && pendingSwitch(db, status.requestId, policy)) {
+      fail('SWITCH_PENDING', '同一任务或目标线程还有未核实的模型配置，禁止再次下发。')
+    }
+    if (message.op === 'host.dispatch') return dispatch(db, ctx, policy, envelope, status, tx)
+    if (['host.switch', 'host.verify', 'host.settle'].includes(message.op)) {
+      return handleSwitch(db, ctx, policy, message, destination, status, tx)
+    }
+    return observe(db, policy, envelope, status, tx)
+  })
+}
+
+function handleSwitch(db, ctx, policy, message, destination, status, tx) {
+  const { input } = message
+  if (message.op === 'host.settle') {
+    fields(input, ['planId', 'stopped', 'checked'])
+    const planId = identifier(input.planId, '切换操作号')
+    const prior = getEntry(db, status.requestId, 'host.switch', planId)
+    if (input.stopped !== true || status.pendingSwitch?.planId !== planId ||
+        !isDeepStrictEqual(binding(policy), prior.binding)) {
+      fail('SWITCH_UNVERIFIED', '须核对原项目、线程、计划及未决配置操作已经结束。')
+    }
+    const checked = text(input.checked, '配置现场核对说明', 700)
+    tx.log('已核对配置操作停止', checked)
+    return { planId, next: 'settled', check: { state: 'resolved', code: 'SWITCH_RESOLVED',
+      reason: '已人工核实配置操作停止，保留宿主当前选择，不认定已成功切换。' } }
+  }
+  if (message.op === 'host.verify') {
+    fields(input, ['planId'])
+    const planId = identifier(input.planId, '切换操作号')
+    const { plan, binding: original } = getEntry(db, status.requestId, 'host.switch', planId)
+    if (!isDeepStrictEqual(binding(policy), original) ||
+        (plan.state === 'ready' && status.pendingSwitch?.planId !== planId)) {
+      fail('SWITCH_UNVERIFIED', '切换已结清或目标线程与原计划不一致。')
+    }
+    const check = verifySwitch(status, policy, destination, {
+      ...plan, modelSelection: plan.state === 'ready' ? plan.target : null,
+    })
+    if (check.state === 'confirmed') {
+      checkWorkspace(ctx.root, destination.project, destination.thread.worktreePath, policy.workspaceRoot)
+    }
+    return { planId, check, next: check.state === 'confirmed' ? 'resume' : 'verify' }
+  }
+  fields(input, ['target'])
+  const plan = prepareSwitch({ ...status, revision: status.revision + 1 }, policy, destination, input)
+  if (plan.state === 'blocked') fail(plan.code, plan.reason)
+  const { modelSelection, ...saved } = plan
+  let action = null
+  if (plan.state === 'ready') {
+    // Switching the current model in a live turn is distinct from sending
+    // a new message. Check physical scope without requiring an empty history.
+    checkWorkspace(ctx.root, destination.project, destination.thread.worktreePath, policy.workspaceRoot)
+    action = { method: 't3_thread_configure', args: { threadId: policy.threadId, modelSelection } }
+  }
+  tx.log('模型交接', plan.reason)
+  return { action, plan: saved, binding: binding(policy), next: plan.state === 'ready' ? 'configure' : plan.state }
+}
+
+// Never return the original runnable instruction from recovery. The host must
+// inspect the old task/run, not redispatch it or infer success from silence.
+export function recoverHost(db, ctx, requestId) {
+  return readTaskSnapshot(db, ctx, { v: 1, op: 'request.status', requestId }, status =>
+    projectRecovery(db, status, requestId))
+}
+
+function projectRecovery(db, status, requestId) {
+  if (!status.mine) fail('NOT_OWNER', '请先核实并接管需求，再恢复宿主操作。')
+  const entries = db.prepare(`SELECT operation_id,operation,receipt FROM bot_operations
+    WHERE request=? AND operation IN ('host.dispatch','host.bind','host.observe','host.cancel','host.switch','host.verify','host.settle')
+    ORDER BY rowid`).all(requestId)
+  const records = entries.map(row => ({ id: row.operation_id, op: row.operation, data: JSON.parse(row.receipt) }))
+  const dispatched = records.filter(r => r.op === 'host.dispatch')
+  const runIds = new Map(records.filter(r => r.data.hostRunId && r.data.attempt)
+    .map(r => [r.data.attempt.id, r.data.hostRunId]))
+  const checks = new Map(records.filter(r => r.data.verification && r.data.attempt)
+    .map(r => [r.data.attempt.id, r.data.verification]))
+  const attempts = dispatched.map(({ id, data }) => {
+    const a = status.attempts.find(t => t.id === data.attempt.id)
+    if (!a) fail('HOST_ENTRY_MISSING', '派工与执行记录不一致，需核对任务库。')
+    const stop = records.find(r => r.op === 'host.cancel' && r.data.attemptId === a.id)
+    const next = !open.has(a.state) ? 'settled' : !a.taskId ? 'verify_effect'
+      : stop ? 'verify_stopped' : a.state === 'unknown' ? 'verify_model' : 'wait'
+    return { dispatchId: id, attemptId: a.id, taskId: a.taskId, workerId: a.workerId, state: a.state,
+      hostRunId: runIds.get(a.id) ?? null,
+      verification: checks.get(a.id) ?? 'unverified',
+      route: data.binding.route, clientRequestId: data.clientRequestId, next, mayDispatch: false,
+      requested: a.requested, actual: a.actual, artifact: a.artifact, artifactCurrent: a.artifact === status.artifact }
+  })
+  const last = records.findLast(r => r.op === 'host.switch')
+  const verified = last && records.findLast(r => ['host.verify', 'host.settle'].includes(r.op) && r.data.planId === last.id)
+  return { requestId, revision: status.revision, state: status.state, artifact: status.artifact,
+    mayDispatch: false, action: null, attempts, handoff: last ? {
+      planId: last.id, state: verified?.data.check.state ?? last.data.plan.state,
+      current: last.data.plan.revision === status.revision && last.data.plan.artifact === status.artifact,
+    } : null }
+}

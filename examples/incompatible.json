@@ -1,0 +1,62 @@
+{
+  "v": 1,
+  "op": "policy.resolve",
+  "environmentId": "demo",
+  "capabilities": {
+    "providers": [
+      {
+        "providerInstanceId": "studio", "driverKind": "demo-studio", "displayName": "墨舟",
+        "canRunChildTask": true, "canRunCrossProviderChildTask": true, "constraints": [],
+        "models": [
+          { "id": "guide-1", "label": "引航 1", "options": [
+            { "id": "effort", "values": ["medium", "high"], "default": "medium" }
+          ] },
+          { "id": "build-1", "label": "筑造 1", "options": [] }
+        ],
+        "omittedModels": 0
+      },
+      {
+        "providerInstanceId": "iris-a", "driverKind": "demo-iris", "displayName": "青瞳",
+        "canRunChildTask": true, "canRunCrossProviderChildTask": true, "constraints": [],
+        "models": [
+          { "id": "audit-1", "label": "校阅 1", "options": [
+            { "id": "effort", "values": ["low", "medium"], "default": "low" }
+          ] }
+        ],
+        "omittedModels": 0
+      },
+      {
+        "providerInstanceId": "iris-b", "driverKind": "demo-iris", "displayName": "青瞳",
+        "canRunChildTask": true, "canRunCrossProviderChildTask": true, "constraints": [],
+        "models": [
+          { "id": "audit-1", "label": "校阅 1", "options": [
+            { "id": "effort", "values": ["low", "medium", "high"], "default": "low" }
+          ] }
+        ],
+        "omittedModels": 0
+      }
+    ],
+    "inheritedProviderInstanceId": "studio", "inheritedModel": "guide-1",
+    "inheritedOptions": [{ "id": "effort", "value": "medium" }],
+    "runtimeMode": "approval-required"
+  },
+  "currentThread": { "instanceId": "studio", "model": "guide-1", "options": {} },
+  "projectDefault": { "instanceId": "studio", "model": "build-1", "options": {} },
+  "selected": { "instanceId": "iris-a", "model": "audit-1", "options": { "effort": "high" } },
+  "aliases": {
+    "review-choice": { "instanceId": "iris-a", "model": "audit-1", "options": { "effort": "high" } }
+  },
+  "policies": {
+    "request": {
+      "version": 1, "scope": "request", "mode": "hybrid",
+      "roles": {
+        "lead": { "source": "currentThread" },
+        "implement": { "source": "projectDefault" },
+        "review": { "alias": "review-choice", "independent": true }
+      },
+      "onUnavailable": "ask",
+      "limits": { "maxConcurrentChildren": 2, "maxReviewRounds": 2 }
+    }
+  },
+  "prompt": "主控跟随当前线程，这次用我选的模型审查"
+}

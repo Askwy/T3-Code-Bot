@@ -1,0 +1,25 @@
+{
+  "name": "bot",
+  "version": "0.5.0",
+  "description": "用 T3 Code 编排多模型开发，通过 dynamic-dev 管理角色偏好、任务和验收",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=24.2" },
+  "bin": { "bot": "./src/bot.mjs" },
+  "scripts": {
+    "demo": "node src/bot.mjs demo",
+    "doctor": "node src/bot.mjs doctor",
+    "demo:use": "node src/bot.mjs use review kite/glide-1 --from demo",
+    "demo:role": "node src/bot.mjs role demo",
+    "test:role": "node --disable-warning=ExperimentalWarning --test \"test/role*.test.mjs\"",
+    "demo:task": "node src/bot.mjs task demo",
+    "demo:host": "node src/bot.mjs host demo",
+    "demo:panel": "node src/bot.mjs panel demo",
+    "demo:find": "node src/bot.mjs find --demo \"更新后以前的存档打不开了\"",
+    "test:host": "node --disable-warning=ExperimentalWarning --test \"test/host*.test.mjs\"",
+    "test:use": "node --disable-warning=ExperimentalWarning --test \"test/preference*.test.mjs\" \"test/use*.test.mjs\"",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.mjs\" \"tests/*.test.mjs\"",
+    "test:bot": "node --test \"test/*.test.mjs\"",
+    "test:core": "node --disable-warning=ExperimentalWarning --test \"tests/*.test.mjs\""
+  }
+}

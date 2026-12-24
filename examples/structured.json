@@ -1,0 +1,43 @@
+{
+  "v": 1,
+  "op": "policy.resolve",
+  "environmentId": "demo",
+  "capabilities": {
+    "providers": [
+      {
+        "providerInstanceId": "studio", "driverKind": "demo-studio", "displayName": "墨舟",
+        "canRunChildTask": true, "canRunCrossProviderChildTask": true, "constraints": [],
+        "models": [
+          { "id": "guide-1", "label": "引航 1", "options": [] },
+          { "id": "build-1", "label": "筑造 1", "options": [] }
+        ],
+        "omittedModels": 0
+      },
+      {
+        "providerInstanceId": "iris-b", "driverKind": "demo-iris", "displayName": "青瞳",
+        "canRunChildTask": true, "canRunCrossProviderChildTask": true, "constraints": [],
+        "models": [{ "id": "audit-1", "label": "校阅 1", "options": [] }],
+        "omittedModels": 0
+      }
+    ],
+    "inheritedProviderInstanceId": "studio", "inheritedModel": "guide-1",
+    "inheritedOptions": [], "runtimeMode": "approval-required"
+  },
+  "currentThread": { "instanceId": "studio", "model": "guide-1", "options": {} },
+  "projectDefault": { "instanceId": "studio", "model": "build-1", "options": {} },
+  "aliases": {
+    "review-choice": { "instanceId": "iris-b", "model": "audit-1", "options": {} }
+  },
+  "policies": {
+    "request": {
+      "version": 1, "scope": "request", "mode": "hybrid",
+      "roles": {
+        "lead": { "source": "currentThread" },
+        "implement": { "source": "projectDefault" },
+        "review": { "alias": "review-choice", "independent": true }
+      },
+      "onUnavailable": "ask",
+      "limits": { "maxConcurrentChildren": 2, "maxReviewRounds": 2 }
+    }
+  }
+}

@@ -1,0 +1,122 @@
+{
+  "policy": {
+    "v": 1,
+    "controllerId": "fixture-lead",
+    "environmentId": "demo",
+    "projectId": "fixture-project",
+    "threadId": "fixture-lead",
+    "route": "delegate",
+    "allowedInstances": ["studio", "iris-b"],
+    "access": { "studio": "project", "iris-b": "project" },
+    "approvedModels": [
+      { "instanceId": "studio", "model": "guide-1", "options": {} },
+      { "instanceId": "iris-b", "model": "audit-1", "options": {} }
+    ],
+    "maxCalls": 2,
+    "maxReviewRounds": 2,
+    "maxConcurrentChildren": 1,
+    "allowHistory": false,
+    "allowSwitch": false
+  },
+  "snapshot": {
+    "environmentId": "demo",
+    "thread": {
+      "threadId": "fixture-lead",
+      "modelSelection": { "instanceId": "studio", "model": "guide-1", "options": {} },
+      "runtimeMode": "approval-required"
+    },
+    "project": {
+      "id": "fixture-project",
+      "defaultModelSelection": { "instanceId": "studio", "model": "guide-1", "options": {} }
+    },
+    "capabilities": {
+      "features": { "appOwnedSubagents": true, "cancellation": true },
+      "runtimeMode": "approval-required",
+      "inheritedProviderInstanceId": "studio",
+      "inheritedModel": "guide-1",
+      "providers": [
+        {
+          "providerInstanceId": "studio", "driverKind": "demo-studio", "displayName": "墨舟",
+          "canRunChildTask": true, "canRunCrossProviderChildTask": true, "constraints": [],
+          "runtimeModes": ["approval-required"],
+          "models": [{ "id": "guide-1", "label": "引航 1", "options": [] }]
+        },
+        {
+          "providerInstanceId": "iris-b", "driverKind": "demo-iris", "displayName": "青瞳",
+          "canRunChildTask": true, "canRunCrossProviderChildTask": true, "constraints": [],
+          "runtimeModes": ["approval-required"],
+          "models": [{ "id": "audit-1", "label": "校阅 1", "options": [] }]
+        }
+      ]
+    },
+    "selected": { "instanceId": "iris-b", "model": "audit-1", "options": {} },
+    "prompt": "主控跟随当前线程，这次用我选的模型审查"
+  },
+  "destination": {
+    "environmentId": "demo",
+    "project": { "id": "fixture-project", "workspaceRoot": ".", "trackedFolders": [] },
+    "thread": {
+      "threadId": "fixture-lead",
+      "projectId": "fixture-project",
+      "status": "running",
+      "activeRunId": "fixture-running",
+      "parentThreadId": null,
+      "pendingRequestCount": 0,
+      "pendingBackgroundTasks": [],
+      "runtimeMode": "approval-required",
+      "providerInstanceId": "studio",
+      "model": "guide-1",
+      "worktreePath": null
+    },
+    "selection": {
+      "threadId": "fixture-lead",
+      "modelSelection": { "instanceId": "studio", "model": "guide-1", "options": {} },
+      "runtimeMode": "approval-required"
+    }
+  },
+  "brief": "只核对这条虚构样例。规则为每盒装 4 枚图钉，3 盒共 12 枚。请判断计算是否正确，并说明依据。",
+  "receipt": {
+    "taskId": "node:delegated-task:fixture-review",
+    "childNodeId": "node:delegated-task:fixture-review",
+    "childThreadId": "thread:delegated-task:fixture-review",
+    "childRunId": "run:fixture-review:1",
+    "providerInstanceId": "iris-b",
+    "model": "audit-1",
+    "options": [],
+    "executedModel": null,
+    "status": "starting",
+    "workState": "working",
+    "hasPendingChildRuns": false,
+    "hasPendingQuestion": false,
+    "pendingApproval": null,
+    "waitTimedOut": false,
+    "latestTerminalRunId": null,
+    "latestTerminalStatus": null,
+    "latestTerminalSummary": null,
+    "latestTerminalResultContextTransferId": null,
+    "summary": null,
+    "resultContextTransferId": null
+  },
+  "final": {
+    "taskId": "node:delegated-task:fixture-review",
+    "childNodeId": "node:delegated-task:fixture-review",
+    "childThreadId": "thread:delegated-task:fixture-review",
+    "childRunId": "run:fixture-review:1",
+    "providerInstanceId": "iris-b",
+    "model": "audit-1",
+    "options": [],
+    "executedModel": "audit-1",
+    "status": "completed",
+    "workState": "result_available",
+    "hasPendingChildRuns": false,
+    "hasPendingQuestion": false,
+    "pendingApproval": null,
+    "waitTimedOut": false,
+    "latestTerminalRunId": "run:fixture-review:1",
+    "latestTerminalStatus": "completed",
+    "latestTerminalSummary": "计算正确。4 × 3 = 12。",
+    "latestTerminalResultContextTransferId": null,
+    "summary": "计算正确。4 × 3 = 12。",
+    "resultContextTransferId": null
+  }
+}

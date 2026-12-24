@@ -1,0 +1,135 @@
+{
+  "v": 1,
+  "op": "policy.resolve",
+  "environmentId": "demo",
+  "capabilities": {
+    "providers": [
+      {
+        "providerInstanceId": "studio",
+        "driverKind": "demo-studio",
+        "displayName": "墨舟",
+        "canRunChildTask": true,
+        "canRunCrossProviderChildTask": true,
+        "constraints": [],
+        "models": [
+          {
+            "id": "guide-1",
+            "label": "引航 1",
+            "options": [
+              { "id": "effort", "values": ["medium", "high"], "default": "medium" }
+            ]
+          },
+          { "id": "build-1", "label": "筑造 1", "options": [] }
+        ],
+        "omittedModels": 0
+      },
+      {
+        "providerInstanceId": "iris-a",
+        "driverKind": "demo-iris",
+        "displayName": "青瞳",
+        "canRunChildTask": true,
+        "canRunCrossProviderChildTask": true,
+        "constraints": [],
+        "models": [
+          {
+            "id": "audit-1",
+            "label": "校阅 1",
+            "options": [
+              { "id": "effort", "values": ["low", "medium"], "default": "low" }
+            ]
+          }
+        ],
+        "omittedModels": 0
+      },
+      {
+        "providerInstanceId": "iris-b",
+        "driverKind": "demo-iris",
+        "displayName": "青瞳",
+        "canRunChildTask": true,
+        "canRunCrossProviderChildTask": true,
+        "constraints": [],
+        "models": [
+          {
+            "id": "audit-1",
+            "label": "校阅 1",
+            "options": [
+              { "id": "effort", "values": ["low", "medium", "high"], "default": "low" }
+            ]
+          }
+        ],
+        "omittedModels": 0
+      },
+      {
+        "providerInstanceId": "paused",
+        "driverKind": "demo-paused",
+        "displayName": "静岸",
+        "canRunChildTask": false,
+        "canRunCrossProviderChildTask": false,
+        "constraints": ["Provider instance is disabled."],
+        "models": [{ "id": "shore-1", "label": "岸线 1", "options": [] }],
+        "omittedModels": 0
+      },
+      {
+        "providerInstanceId": "empty",
+        "driverKind": "demo-empty",
+        "displayName": "空谷",
+        "canRunChildTask": true,
+        "canRunCrossProviderChildTask": true,
+        "constraints": [],
+        "models": [],
+        "omittedModels": 0
+      },
+      {
+        "providerInstanceId": "partial",
+        "driverKind": "demo-partial",
+        "displayName": "云页",
+        "canRunChildTask": true,
+        "canRunCrossProviderChildTask": true,
+        "constraints": [],
+        "models": [{ "id": "page-1", "label": "云页 1", "options": [] }],
+        "omittedModels": 2
+      },
+      {
+        "providerInstanceId": "kite",
+        "driverKind": "unseen-kite",
+        "displayName": "星鸢",
+        "canRunChildTask": true,
+        "canRunCrossProviderChildTask": true,
+        "constraints": [],
+        "models": [
+          {
+            "id": "glide-1",
+            "label": "翔翼 1",
+            "options": [{ "id": "brief", "values": [false, true], "default": false }]
+          }
+        ],
+        "omittedModels": 0
+      }
+    ],
+    "inheritedProviderInstanceId": "studio",
+    "inheritedModel": "guide-1",
+    "inheritedOptions": [{ "id": "effort", "value": "medium" }],
+    "runtimeMode": "approval-required"
+  },
+  "currentThread": { "instanceId": "studio", "model": "guide-1", "options": {} },
+  "projectDefault": { "instanceId": "studio", "model": "build-1", "options": {} },
+  "selected": { "instanceId": "iris-b", "model": "audit-1", "options": {} },
+  "aliases": {
+    "review-choice": { "instanceId": "iris-b", "model": "audit-1", "options": {} }
+  },
+  "policies": {
+    "request": {
+      "version": 1,
+      "scope": "request",
+      "mode": "hybrid",
+      "roles": {
+        "lead": { "source": "currentThread" },
+        "implement": { "source": "projectDefault" },
+        "review": { "alias": "review-choice", "independent": true }
+      },
+      "onUnavailable": "ask",
+      "limits": { "maxConcurrentChildren": 2, "maxReviewRounds": 2 }
+    }
+  },
+  "prompt": "主控跟随当前线程，这次用我选的模型审查"
+}
