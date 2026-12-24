@@ -93,6 +93,7 @@ if ($PSBoundParameters.ContainsKey('WebView2Package')) {
 # Only known directories and specific offline samples are eligible. Do not walk the checkout.
 $fixed = @('.gitignore', '.gitattributes', 'AGENTS.md', 'bot.cmd', 'GLOSSARY-MAP.md',
     'Install-DynamicDev.ps1', 'package.json', 'README.md', 'scripts/Build-Release.ps1',
+    'docs/role-workspace.png', 'docs/role-dock.png', 'docs/role-split.png', 'docs/role-float.png',
     'examples/README.md', 'examples/demo.json', 'examples/structured.json',
     'examples/incompatible.json', 'examples/host-fixture.json', 'panel/DynamicDevPanel.cs', 'panel/view.html')
 $patterns = @{
