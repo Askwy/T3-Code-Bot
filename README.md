@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-> **[1.3.1 更新](https://github.com/Askwy/T3-Code-Bot/releases/tag/v1.3.1)**　会议室支持独立评审、轮流讨论和管家汇总。你可以限制调用次数，选择下一位发言人能看到的摘录，再把结论整理成任务草案。[会议指南](docs/COLLABORATION.md#meeting) · [更新记录](CHANGELOG.md) · [安装与回退](docs/PANEL-SETUP.md)
+> **[1.4.0 本地开发版 · 项目知识](docs/KNOWLEDGE.md)**　选中一句讨论结论，决定只用一次、保留在当前项目，或明确授权给另一位角色。发送前能核对来源和生效规则，更正后可以追溯旧决定。此版本尚未发布。[更新记录](CHANGELOG.md) · [安装与回退](docs/PANEL-SETUP.md)
 
 在 T3 Code 里，给同一个项目开几条各有分工的对话。你可以在左边问设计师小岚「双语字幕怎样排版更清晰？」，同时在右边问前端开发阿泽「拖动字号滑块时，怎么实时预览？」两边各自保留历史，主对话可以继续讨论整个播放器的进度。
 
@@ -13,14 +13,14 @@
 项目提供两个可以分别使用的入口。
 
 - **T3 角色面板**是非官方的桌面自定义前端。你可以创建角色、选择模型、整理长期记忆，在 T3 原生会话里收发消息。
-- **`bot` 命令行**用于预览主控、编码和审查的模型分工，记录任务和验收依据，检索项目经验。想先看看任务记录长什么样，可以直接下载 [离线任务面板](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.1/bot-panel.html)，用浏览器打开。
+- **`bot` 命令行**用于预览主控、编码和审查的模型分工，记录任务和验收依据，检索项目经验。打开配套的 `bot-panel.html` 可离线查看虚构任务。
 
 ## 安装角色面板
 
 以下步骤适用于 Windows。已有 T3 Code 桌面版的用户只需构建自定义前端，无需安装 `bot` 命令行或迁移任务库。
 
 1. 准备 Git、PowerShell 7、Node.js 和 pnpm。首次构建需要联网下载 T3 Code 源码和依赖。建议使用 Node.js 26.14.0 和 pnpm 12.26.0。构建器会根据桌面版本[选择固定的上游提交](docs/PANEL-SETUP.md)。
-2. 下载 [bot-1.3.1-t3.zip](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.1/bot-1.3.1-t3.zip)，对照 [SHA256SUMS.txt](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.1/SHA256SUMS.txt) 核对文件后完整解压。已检出 `v1.3.1` 源码的用户可直接进入下一步。
+2. 使用本机的 1.4.0 源码，或对照配套的 `SHA256SUMS.txt` 核实 `bot-1.4.0-t3.zip` 后完整解压。
 3. 双击解压后的 `bot\t3\Build-Panel.cmd`，或运行本机源码里的 `t3\Build-Panel.cmd`。等待检查和构建完成，记下输出的 `dist` 路径。
 4. 在 T3 Code 桌面版按 **Alt → View → Use Custom Frontend…**，选择脚本实际输出的 `dist` 目录。确认来源可信后再允许加载。自定义前端在桌面应用的权限下运行。
 5. 打开一个已绑定项目的主对话，点击标题栏的 **Bot**。如果没有看到入口，确认选中的目录里有 `index.html`，并回到普通项目对话。临时草稿和弹出窗口不显示入口。
@@ -44,7 +44,7 @@ pwsh -NoProfile -File .\t3\Build-Frontend.ps1 -BuildDirectory "$HOME\T3-Code-Bot
 
 1. **先问小岚**「手机横屏播放时，中英文字幕怎样分配字号和行距？」首次发送时，T3 会在项目根目录创建独立的监督模式会话。即使主对话正在使用临时工作树，角色会话也使用项目根目录。
 2. **把选定的方案交给阿泽**。在小岚的回复中选中你认可的几句话，点「转交」，选择阿泽。核对摘录，再补一句「按这个方案做实时预览，怎样避免拖动时频繁写入设置？」点「放入草稿」，到阿泽的窗口检查后再发送。输入框旁的引号按钮用于引用**主对话最近一条已完成的回复**。
-3. **留下项目约定**。在回复下点「摘录为记忆」，或打开「记忆」手动添加。例如把「中文字幕在上，英文字幕在下」存为小岚的本项目记忆。想让同一角色在其他项目也遵守某条习惯，可以选跨项目范围。同名条目优先使用本项目版本。
+3. **留下项目约定**。选中消息里的「字幕顺序：跟随用户选择的主语言」，点书签。选择「项目决策」，填写来源，展开「在本项目授权给其他角色」并单独确认阿泽。只想在下一条消息里试用，可以选「仅本次使用」。
 
 遇到审批请求时，点击「在 T3 打开」在 T3 中处理。需要中止执行时，点对应窗口的「停止当前回合」。关闭面板不会停止任务。
 
@@ -56,7 +56,13 @@ pwsh -NoProfile -File .\t3\Build-Frontend.ps1 -BuildDirectory "$HOME\T3-Code-Bot
 
 需要看板时，用配套的本机命令 `bot board serve --binding ... --root ... --home ...`，分别填入「任务看板 → 连接任务库」里的绑定值、项目根目录和工程外已有的版本 4 任务库目录。临时连接码只填回同一项目的面板。连接不会自动迁移角色档案或任务库。
 
-### 1.3.1 · 让几位角色一起讨论
+### 1.4.0 · 核对和纠正项目知识
+
+- 阿泽能看到获准的当前值和来源。小岚的私人偏好、其他项目决定和旧规则不会随之交给阿泽。让小岚自己跨项目使用偏好是另一项选择。
+- 点 **核对来源与范围** 查看命中原因和省略情况。同名项目规则有冲突时，先选择本次采用哪一条。更正需要确认，项目值删除前可预览并继续屏蔽同名跨项目值。
+- 选择永久遗忘会清理当前条目、历史和对应的受管迁移备份。已发送的 T3 历史、收到的摘录和离线副本仍在。使用统一档案前先看[升级和恢复说明](docs/ARCHIVE.md)。
+
+### 让几位角色一起讨论
 
 单人点名移到「会议室 → 定向问答」。想比较方案时，可选独立评审或轮流讨论，先核对参与者、共享摘录、轮数和调用上限。管家汇总另计一次调用，分列共识、异议、缺失证据、未回应成员和待选项。结论可整理为任务草案。详见[会议示例与停止方法](docs/COLLABORATION.md#meeting)。
 
@@ -81,11 +87,11 @@ pwsh -NoProfile -File .\t3\Build-Frontend.ps1 -BuildDirectory "$HOME\T3-Code-Bot
 
 - **发送前**，点输入框旁的脑形按钮检查人设和本次召回的记忆。普通角色消息会带上人设，可以为当前对话关闭记忆。交接首条只发送输入框正文。切换服务商实例时，如果界面提示新建对话，新对话不会带入旧聊天和草稿，记忆默认关闭。
 - **发送后**，T3 保留原生会话历史。忘记某条记忆不会删除已发送的消息。请勿把密钥、密码等敏感信息写进角色资料。
-- **迁移时**，默认保留当前客户端和旧 Markdown 两个独立入口。1.2 可主动连接[本机统一档案](docs/ARCHIVE.md)。切换前核对差异，其他项目分别确认。详见[本地数据和权限](SECURITY.md)。
+- **迁移时**，默认保留当前客户端和旧 Markdown 两个独立入口。可主动连接[本机统一档案](docs/ARCHIVE.md)。切换前核对差异，其他项目分别确认。详见[本地数据和权限](SECURITY.md)。
 
 ## 离线试用命令行
 
-准备 **Node.js 24.2 或更高版本**。下载 [完整源码包](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.1/bot-1.3.1.zip) 并进入解压后的 `bot` 目录，或直接进入仓库根目录。以下示例使用虚构数据，无需 `npm install`、T3 账号或模型密钥。
+准备 **Node.js 24.2 或更高版本**。核实配套的 `bot-1.4.0.zip` 并进入解压后的 `bot` 目录，或直接进入仓库根目录。以下示例使用虚构数据，无需 `npm install`、T3 账号或模型密钥。
 
 ```powershell
 node src/bot.mjs --version
@@ -115,12 +121,12 @@ node src/bot.mjs use review kite/glide-1 --from demo
 | 在独立目录记录第一项任务，查看进度和验收依据 | [任务记录](docs/dynamic-dev/TASKS.md) · [任务面板](docs/dynamic-dev/PILOT.md) |
 | 安装本机命令、迁移旧版 `dynamic-dev` 数据 | [安装步骤](docs/dynamic-dev/INSTALL.md) · [回退手册](docs/dynamic-dev/ROLLBACK.md) |
 
-需要独立的 Windows 实时任务窗口时，下载 [Windows x64 便携包](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.3.1/bot-1.3.1-win-x64.zip)。它包含已编译的任务面板，运行窗口需要 .NET Framework 和 WebView2 Runtime。请用同一份任务库协调同一个项目的写入。
+需要独立的 Windows 实时任务窗口时，可使用配套的 `bot-1.4.0-win-x64.zip`。它包含已编译的任务面板，运行窗口需要 .NET Framework 和 WebView2 Runtime。请用同一份任务库协调同一个项目的写入。
 
 ## 开发与测试
 
 `t3/src/` 存放角色界面和 T3 会话适配代码，`src/` 实现命令行、记忆检索和任务管理，`panel/` 存放独立任务窗口。
 
-在仓库根目录运行 `npm test` 检查 `test/` 和 `tests/` 下的 Node.js 测试。T3 前端的类型检查和单元测试由上面的 `Build-Frontend.ps1 -Check` 单独执行。
+用 `node scripts/evaluate-recall.mjs` 离线比较新旧召回。运行 `npm test` 检查 `test/` 和 `tests/` 下的 Node.js 测试。T3 前端的类型检查和单元测试由上面的 `Build-Frontend.ps1 -Check` 单独执行。
 
 [构建发布包](docs/BUILD.md) · [版本记录](CHANGELOG.md) · [MIT 许可证](LICENSE) · [T3 Code 许可证](t3/LICENSE-T3.txt)

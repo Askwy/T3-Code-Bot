@@ -81,7 +81,9 @@ function verifySums(dir, names) {
 
 function verifyCollaboration(from, unpacked) {
   for (const name of ['package.json', 'src/bot.mjs', 't3/Build-Frontend.ps1', 'docs/COLLABORATION.md',
-    'docs/dynamic-dev/ROLES.md', 'docs/dynamic-dev/TASKS.md', ...collaboration, ...meetings]) {
+    'docs/dynamic-dev/ROLES.md', 'docs/dynamic-dev/TASKS.md', 'docs/KNOWLEDGE.md', 'src/knowledge.mjs', 'scripts/evaluate-recall.mjs',
+    't3/src/core/knowledge.d.mts','t3/src/KnowledgeEditor.tsx','t3/src/Knowledge.browser.test.tsx',
+    't3/src/Recall.tsx','t3/src/Recall.browser.test.tsx','t3/src/knowledge.test.ts', ...collaboration, ...meetings]) {
     assert.equal(sha(path.join(unpacked, name)), sha(path.join(from, name)), name)
   }
   for (const name of localOnly) assert.equal(existsSync(path.join(unpacked, name)), false, name)
@@ -102,7 +104,7 @@ test('源码包可独立重建，源码时间戳及清单外的隐私文件不�
   const unpacked = extract(path.join(out, sourceName), directory(dir, 'clean'))
   verifyCollaboration(root, unpacked)
   for (const name of [script, '.gitattributes', '.gitignore', 'docs/BUILD.md', 'src/bot.mjs',
-    'test/release-package.test.mjs', 'tests/queue.test.mjs', 'examples/host-fixture.json']) {
+    'test/release-package.test.mjs', 'tests/queue.test.mjs', 'examples/host-fixture.json','scripts/evaluate-recall.mjs']) {
     assert.equal(sha(path.join(unpacked, name)), sha(path.join(root, name)))
   }
   for (const name of ['.git', 'state.sqlite', 'bot-panel.html', 'panel/DynamicDevPanel.exe']) {

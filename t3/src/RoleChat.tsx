@@ -12,7 +12,8 @@ import { confirmSend, editRoom, getSession, makeTurn, newRoom, readBook, reserve
 import { verifyArchive } from "./archive";
 import { loadDefaults, ModelDefaults, resolveDefault, startsWithMemory, useModelDefaults } from "./modelDefaults";
 import { checkDraft, composeSummary, deliveredCopy, readDraft, summaryFields, writeDraft } from "./recovery";
-import { loadVault, recall, type MemoryNote, type Persona } from "./storage";
+import { loadVault, type MemoryNote, type Persona } from "./storage";
+import { RecallDetails, useRecall, type OneTurnTargets } from "./Recall";
 import { HandoffDialog, type HandoffProps } from "./HandoffDialog";
 import { handoffEvent, handoffLabels, selectedExcerpt, type HandoffEvent } from "./handoff";
 
@@ -26,7 +27,8 @@ type Props = HandoffProps & {
   onFocus: () => void;
   quote: () => string;
   onChoose: () => void;
-  onMemory: (text?: string) => void;
+  onMemory: (text?: string, source?: string) => void;
+  targets?: OneTurnTargets;
   onNative: () => void;
   onSplit?: (() => void) | undefined;
   onFloat?: (() => void) | undefined;
@@ -190,10 +192,16 @@ function RoomChat(p:RoomProps) {
   const modelName=chosen?.label ?? (planned ? "原模型不可用" : "选择模型");
   const incoming=room.handoff && !room.thread ? room.handoff : null;
   const duplicateHandoff=deliveredCopy(room,draftState);
-  const recalled = room.memory && !incoming && !duplicateHandoff ? recall(notes,draft) : [];
+  const recallLocked=!!room.pendingSend || sending;
+  const recall = useRecall({
+    id:person.id, room:room.id, thread:room.thread, revision:p.revision, instance:model?.instanceId,
+    notes, query:draft, enabled:room.memory && !incoming && !duplicateHandoff,
+    pending:recallLocked, sending:started, targets:p.targets,
+  });
+  const {hits,conflicts,omitted}=recall.plan;
   const sender=room.handoff?p.roles.find(role=>role.id===room.handoff?.from):null;
   const canSend=!!(host.ready && model && !chosen?.disabled && !session.busy && !room.pendingSend &&
-    !incoming?.strict && !duplicateHandoff && !preference.error && !draftError &&
+    !incoming?.strict && !duplicateHandoff && !conflicts.length && !preference.error && !draftError &&
     !session.loading && !sending && !session.pending && !session.error && !cross);
   const native=()=>{session.openNative();p.onNative()};
   const amend=(text:string,persist=draftState.saved!==null)=>{
@@ -251,12 +259,18 @@ function RoomChat(p:RoomProps) {
         preference.verify();
         checkDraft(draftKey,draftState);
         if (deliveredCopy(room,draftState)) throw Error("这份交接已经发送，请勿重复提交。");
-        if(readBook(base).rev!==p.book.rev || loadVault(place).revision!==p.revision) {
+        const latest = loadVault(place);
+        if(readBook(base).rev!==p.book.rev || latest.revision!==p.revision) {
           throw new Error("角色记忆或会话已由其他窗口更新，请重新载入后核对。");
         }
+        const recalled = recall.verify(latest.notes[person.id] ?? []);
         await session.send({text:incoming?question:makeTurn(person,recalled,question),title:name+" · "+(room.label==="新对话"?"对话 1":room.label),
           modelSelection:model,onReserve:(thread,messageId,instanceId)=>{
+            recall.assertCurrent();
             p.save(reserveSend(base,room,thread,messageId,instanceId));
+            // Even if the acknowledgement is lost, this one-shot context
+            // belongs only to the reserved message and cannot be re-sent.
+            recall.consume();
           }});
         sent=true;
       };
@@ -280,6 +294,17 @@ function RoomChat(p:RoomProps) {
     amend(draft+(draft?"\n\n":"")+"主对话摘录\n"+lines+"\n\n");
     setOperation("已放进本窗口草稿。请检查摘录后再发送。");
     input.current?.focus();
+  }
+  function candidate(button: HTMLButtonElement, message: string, source: string) {
+    const body = button.closest(".t3b-message,.t3b-me")?.querySelector(".t3h-bodytext,.t3b-usertext") ?? null;
+    const selected = window.getSelection();
+    const excerpt = selectedExcerpt(body, selected);
+    if (selected && !selected.isCollapsed && !excerpt) {
+      setOperation("请在这条消息内选择要摘录的文字。");
+      return;
+    }
+    const value = excerpt || message;
+    p.onMemory(truncate(value,1000), source + ([...value].length>1000 ? " · 已截至前 1000 字" : ""));
   }
   function handoff(){
     // Selection must be entirely within this conversation, never the other
@@ -324,7 +349,11 @@ function RoomChat(p:RoomProps) {
       {room.thread && !session.messages.length && !session.error && !session.busy &&
         <div className="t3b-loading">{session.loading?"正在同步会话…":"本对话还没有可显示的消息。"}</div>}
       {session.messages.map(m=>m.role==="user"?
-        <div className="t3b-me" key={m.id}>{userPart(m.text)}</div>:
+        <div className="t3b-me" key={m.id}><span className="t3b-usertext">{userPart(m.text)}</span>
+          <button type="button" className="t3b-tool" aria-label="从我的消息摘录记忆" title="从我的消息摘录记忆"
+            onMouseDown={e=>e.preventDefault()} onClick={e=>candidate(e.currentTarget,userPart(m.text),
+              "我的消息 · "+name+(m.time?" · "+m.time:""))}><BookmarkPlus size={14}/></button>
+        </div>:
         <article className="t3b-reply" key={m.id}>
           <Avatar avatar={person.avatar} size={29}/>
           <div className="t3b-message">
@@ -339,7 +368,10 @@ function RoomChat(p:RoomProps) {
               <button type="button" className="t3b-tool" aria-label="更多交接操作" title="邀请审查、汇报、创建任务或分享至会议室"
                 disabled={m===last&&session.busy} onMouseDown={e=>e.preventDefault()}
                 onClick={e=>share(e.currentTarget,m.id,m.text,"menu")}><Ellipsis size={16}/></button>
-              <Tool title="摘录为记忆" action={()=>p.onMemory(truncate(m.text,1000))}><BookmarkPlus size={14}/></Tool>
+              <button type="button" className="t3b-tool" aria-label="摘录为记忆" title="摘录为记忆"
+                disabled={m===last&&session.busy} onMouseDown={e=>e.preventDefault()}
+                onClick={e=>candidate(e.currentTarget,m.text,name+"的回复"+(m.time?" · "+m.time:""))}>
+                <BookmarkPlus size={14}/></button>
               <Tool title="复制回复" action={()=>{void navigator.clipboard.writeText(m.text).then(()=>copyId(m.id)).catch(()=>setOperation("复制未完成，请选中文字复制。"))}}>
                 {copied===m.id?<Check size={14}/>:<Clipboard size={14}/>}
               </Tool>
@@ -392,9 +424,12 @@ function RoomChat(p:RoomProps) {
         <div className="t3b-mini">这次发送给 {chosen?.provider??"所选服务商"} 的资料</div>
         <div className="t3b-mini">{preference.summary}</div>
         {!incoming&&!duplicateHandoff&&<p>{person.soul}</p>}
-        {recalled.map(n=><p key={n.scope+n.key}><b>{n.key}</b> · {n.text}</p>)}
+        {room.memory&&!incoming&&!duplicateHandoff&&<RecallDetails plan={recall.plan} project={place.project}
+          recipient={name} roles={p.roles} choose={recall.resolve} locked={recallLocked}
+          reset={recall.hasChoices ? recall.reset : undefined} removeOnce={recall.once ? recall.removeOnce : undefined}/>}
         <div className="t3b-mini">{duplicateHandoff?"原交接草稿已锁定，不会作为追问发送。":incoming?"交接首条只发送输入框中的正文，不附加人设或记忆。":"人设随本次消息发送。T3 会保留会话历史，关闭记忆不会清除旧消息。"}</div>
-        <button className="t3b-option" disabled={!!incoming} onClick={()=>update({...room,memory:!room.memory})}>
+        <button className="t3b-option" disabled={!!incoming||recallLocked}
+          onClick={()=>{if(!started.current)update({...room,memory:!room.memory})}}>
           <Brain size={15}/>{room.memory?"本对话停用记忆":"本对话启用记忆"}
         </button></div>:
       <div className="t3b-menu t3b-picker">
@@ -412,6 +447,15 @@ function RoomChat(p:RoomProps) {
       </div>}
     </div>}
     <div className="t3b-compose">
+      {(conflicts.length>0 || (draft.trim() && (hits.length>0 || omitted>0)) || recall.once) &&
+        <div className="t3b-recall-line">
+          <button type="button" disabled={sending} onClick={()=>toggle("details")} aria-label="核对本次召回">
+            {conflicts.length ? "有 "+conflicts.length+" 个同名规则待选择" :
+              (recall.once?"含一条临时资料 · ":"")+"将附带 "+hits.length+" 条记忆"+(omitted?" · 省略 "+omitted+" 条":"")}
+            {" · 核对来源与范围"}
+          </button>
+          {recall.once&&<Tool title="移除临时资料" action={recall.removeOnce} disabled={recallLocked}><X size={13}/></Tool>}
+        </div>}
       {duplicateHandoff&&!room.pendingSend&&<div className="t3b-alert" role="alert">
         <span>这份交接已经发送。本窗口草稿已保留并锁定发送。请先核对原消息，复制要保留的修改后点“清空”，再填写新追问。</span>
       </div>}
@@ -455,7 +499,7 @@ function RoomChat(p:RoomProps) {
           </button>
           <div className="t3b-flex"/>
           <Tool title="检查人设与本次记忆" action={()=>toggle("details")} active={room.memory}>
-            <Brain size={15}/>{room.memory?recalled.length:<Minus size={10}/>}
+            <Brain size={15}/>{room.memory?hits.length:<Minus size={10}/>}
           </Tool>
           {session.busy&&!sending ?
             <button type="button" className="t3b-stop" disabled={waiting} title="停止当前回合" aria-label="停止当前回合"

@@ -36,7 +36,7 @@
   white-space: nowrap;
 }
 .t3b :is(.t3bi-dialog, .t3bi-panel) button:disabled { opacity: .55; cursor: default; }
-.t3b :is(.t3bi-dialog, .t3bi-panel) :is(button,input,textarea):focus-visible {
+.t3b :is(.t3bi-dialog, .t3bi-panel) :is(button,input,textarea,select,summary):focus-visible {
   outline: 2px solid var(--b-accent);
   outline-offset: 2px;
 }
@@ -131,6 +131,28 @@
 .t3b .t3bi-note .t3bi-row { gap: 2px; }
 .t3b .t3bi-note p { white-space: pre-wrap; margin-top: 5px; line-height: 1.65; }
 .t3b .t3bi-note small { display: block; margin-top: 8px; }
+.t3b .t3bi-note-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 7px;
+  color: var(--b-accent);
+  font-size: 11.5px;
+}
+.t3b .t3bi-note-info span {
+  min-width: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--b-mark);
+}
+.t3b .t3bi-note-info ~ small { margin-top: 3px; }
+.t3b .t3bi-prior {
+  border-inline-start: 2px solid var(--b-accent);
+  padding: 5px 8px;
+  margin-top: 8px;
+  background: var(--b-side);
+}
+.t3b .t3bi-prior > small { margin: 0; }
 .t3b .t3bi-preview { margin-top: 7px; font-size: 12px; }
 .t3b .t3bi-preview summary { cursor: pointer; color: var(--b-accent); }
 .t3b .t3bi-preview pre {
@@ -162,15 +184,17 @@
 }
 .t3b .t3bi-panel p.t3bi-foot { margin: 11px 0 0; }
 .t3b .t3bi-note.t3bi-edit { border-color: color-mix(in srgb, var(--b-accent) 50%, var(--b-line)); }
-.t3b :is(.t3bi-dialog,.t3bi-edit) > label {
+.t3b :is(.t3bi-dialog,.t3bi-edit) > label,
+.t3b .t3bi-candidate :is(.t3bi-pair,.t3bi-compare,.t3bi-preview) > label {
   display: block;
+  min-width: 0;
   font-size: 12px;
   font-weight: 500;
   color: var(--b-sub);
   margin: 11px 0 7px;
 }
 .t3b .t3bi-note > label:first-child { margin-top: 0; }
-.t3b :is(.t3bi-dialog,.t3bi-edit) label :is(input:not([type=checkbox]),textarea) {
+.t3b :is(.t3bi-dialog,.t3bi-edit) label :is(input:not([type=checkbox]),textarea,select) {
   display: block;
   min-width: 0;
   width: 100%;
@@ -187,7 +211,59 @@
 }
 .t3b .t3bi-edit input[readonly] { opacity: .7; }
 .t3b .t3bi-check { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
-.t3b .t3bi-check input { accent-color: var(--b-solid); }
+.t3b .t3bi-check input { flex: none; accent-color: var(--b-solid); }
+.t3b .t3bi-candidate { container: candidate / inline-size; }
+.t3b .t3bi-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.t3b .t3bi-candidate label select { padding-inline: 4px; cursor: pointer; }
+.t3b .t3bi-candidate input[type=datetime-local] { padding-inline: 4px; font-size: 12px; }
+.t3b .t3bi-scope {
+  min-inline-size: 0;
+  margin: 10px 0 8px;
+  padding: 8px;
+  border: 1px solid var(--b-line);
+  border-radius: 8px;
+}
+.t3b .t3bi-scope legend { padding: 0 4px; font-weight: 600; }
+.t3b .t3bi-scope p.t3bi-hint { margin: 4px 0 0; }
+.t3b .t3bi-recipients {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 7px;
+  gap: 7px 12px;
+}
+.t3b .t3bi-recipients label { min-width: 0; }
+.t3b .t3bi-compare { margin-top: 9px; }
+.t3b .t3bi-compare .t3bi-pair { margin-top: 5px; }
+.t3b .t3bi-compare .t3bi-pair > div {
+  min-width: 0;
+  padding: 6px 7px;
+  border-radius: 7px;
+  background: var(--b-hover);
+}
+.t3b .t3bi-compare .t3bi-pair > div + div { background: var(--b-mark); }
+.t3b .t3bi-compare .t3bi-pair b { color: var(--b-sub); font-size: 11.5px; }
+.t3b .t3bi-compare .t3bi-pair p {
+  max-height: 13em;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.t3b .t3bi-edit label.t3bi-permit {
+  display: flex;
+  align-items: flex-start;
+  padding-block: 4px;
+  margin: 3px 0;
+  color: var(--b-ink);
+}
+.t3b .t3bi-permit input { margin-top: 3px; }
+.t3b .t3bi-candidate .t3bi-end .t3bi-btn { padding-inline: 8px; }
+.t3b .t3bi-candidate .t3bi-end .t3bi-link { margin-inline-end: auto; }
+@container candidate (width < 185px) {
+  .t3b .t3bi-pair { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+}
 .t3b .t3bi-row.t3bi-end { justify-content: flex-end; gap: 7px; margin-top: 12px; flex-wrap: wrap; }
 .t3b .t3bi-btn {
   color: var(--b-ink);

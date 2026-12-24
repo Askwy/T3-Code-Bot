@@ -125,6 +125,7 @@ let memory = replace(moduleText("role-memory.mjs"),"import { types } from 'node:
 memory = replace(memory," && !types.isProxy(value)","").replaceAll("Buffer.byteLength(","byteLength(");
 if (/node:|\bBuffer\.|types\.isProxy/u.test(memory)) throw Error("记忆模块存在未适配的 Node 接口。");
 write(path.join(core,"role-memory.mjs"),memory);
+write(path.join(core,"knowledge.mjs"),moduleText("knowledge.mjs"));
 write(path.join(core,"public-text.mjs"),moduleText("public-text.mjs"));
 write(path.join(core,"archive-wire.mjs"),moduleText("archive-wire.mjs"));
 if (head === current) {

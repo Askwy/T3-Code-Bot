@@ -146,7 +146,7 @@ function Get-PanelInputs([string] $Root, [string] $Commit) {
   }
   foreach ($name in 't3/Build-Frontend.ps1','t3/Panel-Checks.ps1','t3/prepare.mjs','t3/port-current.mjs',
       't3/patches/preserve-usage.patch','t3/patches/host-6261108.patch',
-      'src/role-memory.mjs','src/public-text.mjs','src/archive-wire.mjs') {
+      'src/role-memory.mjs','src/knowledge.mjs','src/public-text.mjs','src/archive-wire.mjs') {
     $file = Join-Path $Root $name
     Assert-PanelPath $file
     if (![IO.File]::Exists($file)) { throw "缺少 $name，请完整解压构建包。" }

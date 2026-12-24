@@ -2,7 +2,8 @@
 // only for the lifetime of this service. No account or T3 credential is used.
 const utf8 = new TextEncoder()
 export const maxPacket = 4 * 1024 * 1024
-export const endpoint = '/bot/v1/archive'
+// Older clients cannot enforce expiry, masks or recipient-only projections.
+export const endpoint = '/bot/v2/archive'
 
 export async function archiveScope({ environmentId, projectId, root }) {
   const windows = /^[a-z]:[\\/]|^\\\\/i.test(root)

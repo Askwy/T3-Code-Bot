@@ -98,14 +98,14 @@ if ($manifest.name -cne 'bot' -or $manifest.version -isnot [string] -or
     $manifest.version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?\z') { throw 'Invalid bot release version.' }
 
 # Include the local guides linked from the panel, collaboration and rollback instructions.
-$panelDocs = @('docs/ARCHIVE.md', 'docs/COLLABORATION.md', 'docs/PANEL-SETUP.md',
+$panelDocs = @('docs/ARCHIVE.md', 'docs/KNOWLEDGE.md', 'docs/COLLABORATION.md', 'docs/PANEL-SETUP.md',
     'docs/dynamic-dev/DOCTOR.md', 'docs/dynamic-dev/GLOSSARY.md', 'docs/dynamic-dev/GUIDE.md',
     'docs/dynamic-dev/HOST.md', 'docs/dynamic-dev/INSTALL.md', 'docs/dynamic-dev/MODELS.md',
     'docs/dynamic-dev/PILOT.md', 'docs/dynamic-dev/ROLES.md', 'docs/dynamic-dev/ROLLBACK.md',
     'docs/dynamic-dev/TASKS.md', 'docs/dynamic-dev/WORKFLOW.md')
 # Only known directories and specific offline samples are eligible. Do not walk the checkout.
 $fixed = $panelDocs + @('.gitignore', '.gitattributes', 'AGENTS.md', 'bot.cmd', 'GLOSSARY-MAP.md',
-    'Install-DynamicDev.ps1', 'package.json', 'README.md', 'scripts/Build-Release.ps1',
+    'Install-DynamicDev.ps1', 'package.json', 'README.md', 'scripts/Build-Release.ps1', 'scripts/evaluate-recall.mjs',
     'docs/BUILD.md', 'docs/P0.md', 'docs/P2.md', 'docs/P3.md', 'docs/P4.md', 'docs/P5.md', 'docs/SOAK.md', 'docs/V1.md',
     'docs/role-workspace.png', 'docs/role-dock.png', 'docs/role-split.png', 'docs/role-float.png',
     'examples/README.md', 'examples/demo.json', 'examples/structured.json',
@@ -142,6 +142,8 @@ foreach ($folder in 't3','t3/src','t3/src/core','t3/patches') {
 $fixed += @('t3/README.md','t3/prepare.mjs','t3/Build-Frontend.ps1','t3/Build-Panel.cmd','t3/LICENSE-T3.txt',
     't3/Panel-Checks.ps1','t3/port-current.mjs','t3/patches/host-6261108.patch',
     't3/src/archive.ts','t3/src/ArchiveDialog.tsx','t3/src/core/archive-wire.d.mts','t3/src/archive.browser.test.tsx',
+    't3/src/core/knowledge.d.mts','t3/src/KnowledgeEditor.tsx','t3/src/Knowledge.browser.test.tsx',
+    't3/src/Recall.tsx','t3/src/Recall.browser.test.tsx','t3/src/knowledge.test.ts',
     't3/src/modelDefaults.tsx','t3/src/modelDefaults.css','t3/src/modelDefaults.test.ts','t3/src/modelDefaults.browser.test.tsx',
     't3/src/recovery.ts','t3/src/recovery.test.ts',
     't3/src/HandoffDialog.tsx','t3/src/handoff.ts','t3/src/handoff.css',
@@ -168,6 +170,7 @@ foreach ($folder in $patterns.Keys) {
     }
 }
 $missing = $fixed.Where({ ![IO.File]::Exists((Join-Path $sourceRoot $_)) })
+if ('src/knowledge.mjs' -notin $fixed) { throw 'Missing release files: src/knowledge.mjs' }
 if ($missing.Count) { throw "Missing release files: $($missing -join ', ')" }
 $files = @{}
 foreach ($name in $fixed) {
@@ -237,7 +240,7 @@ try {
         $bundle = @{}
         foreach ($name in $files.Keys) {
             if ($name -match '^(t3/|src/|examples/)' -or $name -in $panelDocs -or $name -in @(
-                'LICENSE','bot.cmd','package.json','SECURITY.md','KNOWN_ISSUES.md','panel/view.html'
+                'LICENSE','bot.cmd','package.json','SECURITY.md','KNOWN_ISSUES.md','panel/view.html','scripts/evaluate-recall.mjs'
             )) { $bundle[$name] = $files[$name] }
         }
         New-BotArchive (Join-Path $work $panelName) $bundle

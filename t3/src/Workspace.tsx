@@ -8,8 +8,9 @@ import { useAtomValue } from "@effect/atom-react";
 import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { Inspector, PersonaEditor } from "./Inspector";
 import { RoleChat, Tool } from "./RoleChat";
+import { bindOneTurn, type OneTurnTargets } from "./Recall";
 import { getSession, namespace, setSession } from "./rooms";
-import { loadVault, vaultStorageKey, type Persona, type Vault } from "./storage";
+import { erasureStorageKey, loadVault, vaultStorageKey, type Persona, type Vault } from "./storage";
 import "./workspace.css";
 import { ArchiveDialog } from "./ArchiveDialog";
 import { archiveKey, connection, disconnect, frozen, linked, refreshArchive, verifyArchive } from "./archive";
@@ -24,7 +25,7 @@ const modes = [
   ["split", "双窗并排", Columns2], ["float", "悬浮小窗", SquareArrowOutUpRight],
 ] as const;
 type Two = [string,string];
-type Drawer = {roleId:string; seed?:string};
+type Drawer = {roleId:string; seed?:string; seedSource?:string; seedTarget?:ReturnType<typeof bindOneTurn>};
 const byId = (roles:Persona[],id:string) => roles.find(p=>p.id===id);
 const peer = (roles:Persona[],id:string) =>
   roles.find(r=>r.id==="ze" && r.id!==id) ?? roles.find(r=>r.id!==id);
@@ -44,6 +45,7 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
   const [filter,setFilter]=useState("");
   const [collapsed,collapse]=useState(false);
   const [drawer,inspect]=useState<Drawer|null>(null);
+  const [targets]=useState<OneTurnTargets>(()=>new Map());
   const [editor,edit]=useState<Persona|null|false>(false);
   const [stale,warn]=useState(false);
   const [archive,showArchive]=useState(false);
@@ -71,20 +73,45 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
   const memory=drawer&&byId(roles,drawer.roleId);
   const pinned=layout==="desk" && size>=1030;
   const storeKey=vaultStorageKey(place);
+  const invalidLocal=!bound&&vault.revision==="invalid";
   useEffect(()=>{
     const refresh=(e:StorageEvent)=>{
-      if(e.key===storeKey||e.key===null||e.key===archiveKey(place))warn(true);
+      if(e.key===archiveKey(place)){warn(true);return}
+      const erasing=e.key===erasureStorageKey(place);
+      if(e.key!==storeKey&&e.key!==null&&!erasing)return;
+      try{
+        if(e.storageArea&&e.storageArea!==localStorage)return;
+        if(bound||connected||frozen(place)){if(!erasing)warn(true);return}
+        // Events may arrive late or in pairs during erasure. Read the live
+        // document, never the event payload. Keep ordinary editors mounted
+        // so they can show a revision conflict against the refreshed value.
+        const next=loadVault(place);
+        const reset=erasing||e.key===null;
+        inspect(current=>reset||!current||!byId(next.roles,current.roleId)?null:current);
+        setVault(next);warn(false);notice("");
+      }catch{
+        // Changing the revision also invalidates any send awaiting a check.
+        // Keep room components mounted so their unsent text survives recovery.
+        inspect(null);edit(false);
+        setVault(v=>({roles:v.roles.map(r=>({...r,soul:""})),notes:{},revision:"invalid"}));
+        warn(true);
+      }
     };
     window.addEventListener("storage",refresh);
     return ()=>window.removeEventListener("storage",refresh);
-  },[storeKey,place]);
+  },[storeKey,place,bound,connected]);
   useEffect(()=>{
     if(!connected||!canConnect)return;
     let alive=true;
     const check=()=>void verifyArchive(place,vault.revision).then(()=>{
       if(alive)notice("");
-    }).catch(()=>{
-      if(alive)notice("档案可能已更新或连接中断。缓存核对时间 "+new Date(connected.checked).toLocaleTimeString("zh-CN"));
+    }).catch(error=>{
+      if(!alive || connection(place)!==connected)return;
+      if(error?.code==="ARCHIVE_STALE"){
+        inspect(null);
+        setVault(connected.cache);
+        notice("档案已更新，已清空旧记忆预览。请刷新档案再发送。");
+      }else notice("档案可能已更新或连接中断。缓存核对时间 "+new Date(connected.checked).toLocaleTimeString("zh-CN"));
     });
     const timer=window.setInterval(check,5000);
     window.addEventListener("focus",check);
@@ -216,7 +243,7 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
       </div>}
       <div className="t3bc-body" inert={!!surface}>
       <nav className="t3bc-nav" aria-label="项目协作">
-        <button type="button" data-testid="t3b-meet" onClick={()=>share("")} disabled={needsLink}>
+        <button type="button" data-testid="t3b-meet" onClick={()=>share("")} disabled={needsLink||invalidLocal}>
           <MessagesSquare size={15}/>{directOnly?"点名提问":"会议室"}</button>
         <button type="button" data-testid="t3b-board" onClick={()=>openSurface({tab:"tasks",draft:null})}>
           <ClipboardList size={15}/>任务看板</button>
@@ -233,16 +260,17 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
         {canConnect&&<button onClick={()=>showArchive(true)}>重新连接</button>}
       </div>:<>
       {(stale||message||connected)&&<div className="t3b-alert" role="status">
-        <span>{message||(stale?"资料在其他窗口有更新。":"本机统一档案")}</span>
+        <span>{invalidLocal?"本机角色资料无法核验，已清空记忆预览并暂停聊天。草稿已保留，请修复资料后重新载入。":
+          message||(stale?"资料在其他窗口有更新。":"本机统一档案")}</span>
         <button onClick={()=>void refresh()}>{connected?"刷新档案":"重新载入"}</button>
         {connected&&<button onClick={()=>{disconnect(place);warn(true);notice("");edit(false);inspect(null)}}>断开</button>}
       </div>}
-      {!table&&<div className="t3b-tabs">
+      {!table&&<div className="t3b-tabs" inert={invalidLocal}>
         <div>{(split&&narrow?cards:roles).map(r=>roleButton(r,true))}</div>
         <Tool title="我的角色" test="t3b-pick" action={()=>pickList(true)}><UsersRound size={16}/></Tool>
         <Tool title="新建角色" action={()=>edit(null)}><Plus size={17}/></Tool>
       </div>}
-      <div className="t3b-content">
+      <div className="t3b-content" inert={invalidLocal}>
         {table&&roster(false)}
         <div className={"t3b-work"+(split?" is-paired":"")}>
           {cards.map(person=>
@@ -250,7 +278,12 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
               roles={roles} onOpenRole={choose} onTask={stageTask} onShare={share}
               notes={vault.notes[person.id]??[]} revision={vault.revision} focus={person.id===active.id}
               onFocus={()=>{if(active.id!==person.id)focus(person.id)}} quote={quote}
-              onMemory={seed=>{if(drawer?.roleId===person.id&&!seed)inspect(null);else inspect({roleId:person.id,...(seed?{seed}:{})})}}
+              targets={targets}
+              onMemory={(seed,seedSource)=>{
+                if(drawer?.roleId===person.id&&!seed)inspect(null);
+                else inspect({roleId:person.id,...(seed && {seed,seedTarget:bindOneTurn(targets,person.id)}),
+                  ...(seedSource&&{seedSource})});
+              }}
               onChoose={()=>{focus(person.id);pickList(true)}}
               onNative={()=>change(null)}
               onSplit={!split&&roles.length>1?()=>swap("split",person.id):undefined}
@@ -262,7 +295,12 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
           <aside className={"t3b-inspector"+(pinned?" is-wide":"")}>
             <Inspector key={memory.id} scope={place} project={place.project} vault={vault} role={memory}
               onVault={save} onClose={()=>inspect(null)} onEdit={()=>edit(memory)}
-              {...(drawer.seed?{seed:drawer.seed}:{})} onSeedConsumed={()=>inspect({roleId:memory.id})}/>
+              bindOnce={()=>{
+                const accept=drawer.seedTarget ?? bindOneTurn(targets,memory.id);
+                return note=>{accept(note);inspect(null)};
+              }}
+              {...(drawer.seed&&{seed:drawer.seed})} {...(drawer.seedSource&&{seedSource:drawer.seedSource})}
+              onSeedConsumed={()=>inspect({roleId:memory.id})}/>
           </aside></>}
         {pick&&<>
           <button className="t3b-shade" aria-label="取消选择" onClick={()=>pickList(false)}/>

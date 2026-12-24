@@ -16,3 +16,8 @@ export function recallMemories(
   query?: string,
   options?: { limit?: number; budget?: number; matchesOnly?: boolean },
 ): MemoryEntry[];
+export function rankMemories(
+  entries: MemoryEntry[],
+  query?: string,
+  options?: { limit?: number; budget?: number; matchesOnly?: boolean },
+): { hits: { entry: MemoryEntry; reason: string; score: number }[]; omitted: number };

@@ -151,21 +151,30 @@ const noise = new Set(('这个 那个 我们 你的 我的 你们 他们 今天 
 const latin = /[a-z\d]+(?:[-_.][a-z\d]+)*(?:\+\+|#)?/gu
 const particles = new Set('你我他她它的着了过在也很为吗呀啊吧嘛呢就和是有给要不还都请谁这那个些们可')
 
-function terms(query) {
+function terms(query, pairs = false) {
   const tokens = new Set(query.match(latin) ?? [])
   for (const phrase of query.match(/\p{Script=Han}+/gu) ?? []) {
     // ICU may split an unfamiliar name such as 白桦 into unrelated single
     // characters. Keep contiguous runs together, never match each one alone.
     let short = ''
+    function flush() {
+      if (!short) return
+      // ICU can also leave several adjacent words unsplit (拖|动|滑|块).
+      // Only the new ranker looks for overlapping pairs in these runs.
+      if (pairs) {
+        const run = [...short]
+        for (let i = 1; i < run.length; i++) tokens.add(run[i - 1] + run[i])
+      } else tokens.add(short)
+      short = ''
+    }
     for (const { segment } of words.segment(phrase)) {
       if (length(segment) === 1 && !particles.has(segment)) short += segment
       else {
-        if (short) tokens.add(short)
-        short = ''
+        flush()
         tokens.add(segment)
       }
     }
-    if (short) tokens.add(short)
+    flush()
   }
   return [...tokens].filter(t => length(t) > 1 && !noise.has(t)).slice(0, 64)
 }
@@ -184,20 +193,28 @@ function score(item, tokens, query) {
   return weight
 }
 
-export function recallMemories(entries, query = '', options = {}) {
+function lookup(query, options) {
   if (typeof query !== 'string' || !query.isWellFormed() || query.length > 8192 ||
       length(query) > 4096 || controls.test(query.replace(/\r\n/g, '\n'))) fail('INVALID_MEMORY_QUERY')
   if (!record(options, ['limit', 'budget', 'matchesOnly'])) fail('INVALID_MEMORY_OPTIONS')
   const { limit = 8, budget = 1800, matchesOnly = false } = options
   if (!Number.isInteger(limit) || limit < 0 || limit > maxEntries ||
       !Number.isSafeInteger(budget) || budget < 0 || typeof matchesOnly !== 'boolean') fail('INVALID_MEMORY_OPTIONS')
-  const text = fold(query)
+  return { text: fold(query), limit, budget, matchesOnly }
+}
+
+function byRelevance(a, b) {
+  return b.weight - a.weight || Number(b.item.pinned) - Number(a.item.pinned) || b.index - a.index
+}
+
+export function recallMemories(entries, query = '', options = {}) {
+  const { text, limit, budget, matchesOnly } = lookup(query, options)
   const tokens = terms(text)
   // A role may recall a merged project + shared set after the caller
   // resolves shadowing. Edits and serialization still target one file each.
   const ranked = checked(entries, maxEntries * 2).map((item, index) => ({
     item, index, weight: text ? score(item, tokens, text) : 0,
-  })).sort((a, b) => b.weight - a.weight || Number(b.item.pinned) - Number(a.item.pinned) || b.index - a.index)
+  })).sort(byRelevance)
   const result = []
   let remaining = budget
   for (const { item, weight } of ranked) {
@@ -208,4 +225,85 @@ export function recallMemories(entries, query = '', options = {}) {
     result.push(item)
   }
   return result
+}
+
+// Normalize word separators in identifiers without treating UI as part of
+// build, or breaking numeric versions, C# and C++ into separate fragments.
+const splitWords = text => text.replace(/(?<=[a-z])[-_.](?=[a-z])/gu, ' ')
+const identifier = /[a-z\d_+#]/u
+
+function connected(text, at, step) {
+  const char = text[at] ?? ''
+  // A period continues v1.4.3, but also ends a sentence.
+  return identifier.test(char) || (/[.-]/u.test(char) && identifier.test(text[at + step] ?? ''))
+}
+
+function namesKey(text, key) {
+  if (length(key) < 2 || noise.has(key) || !/[a-z\d\p{Script=Han}]/u.test(key)) return false
+  for (let start = text.indexOf(key); start >= 0; start = text.indexOf(key, start + 1)) {
+    if (identifier.test(key[0]) && connected(text, start - 1, -1)) continue
+    if (identifier.test(key.at(-1)) && connected(text, start + key.length, 1)) continue
+    return true
+  }
+  return false
+}
+
+function matchNote(item, index, text, tokens, needLatin) {
+  const key = fold(item.key)
+  const body = fold(item.text)
+  const titleWords = needLatin && new Set(splitWords(key).match(latin) ?? [])
+  const bodyWords = needLatin && new Set(splitWords(body).match(latin) ?? [])
+  const exact = text === key
+  const named = !exact && namesKey(text, key)
+  const title = [], content = []
+  for (const term of tokens) {
+    const han = /\p{Script=Han}/u.test(term)
+    if (han ? key.includes(term) : titleWords.has(term)) title.push(term)
+    else if (han ? body.includes(term) : bodyWords.has(term)) content.push(term)
+  }
+  const weight = (exact ? 16 : named ? 8 : 0) + title.length * 4 + content.length
+  const reasons = []
+  if (exact) reasons.push('键名完全匹配')
+  else if (named) reasons.push('提到完整键名')
+  else if (title.length) reasons.push('键名命中 ' + title.length + ' 个词')
+  if (content.length) reasons.push('正文命中 ' + content.length + ' 个词')
+  return { item, index, weight, title, content, reasons, direct: exact || named }
+}
+
+// Only already authorized, current, unambiguous entries belong here. Build
+// match evidence per call. No index, query or body survives the lookup.
+export function rankMemories(entries, query = '', options = {}) {
+  const { text, limit, budget, matchesOnly } = lookup(query, options)
+  const tokens = terms(splitWords(text), true)
+  const needLatin = tokens.some(term => /[a-z\d]/u.test(term))
+  const rows = checked(entries, 1000).map((item, index) => matchNote(item, index, text, tokens, needLatin))
+
+  // If a title matches a multi-word topic, don't also send entries that
+  // only share one word (字幕顺序 vs. 导出顺序) or recombine terms from
+  // explicitly named titles. Independent topics still qualify.
+  const covered = new Set(rows.flatMap(row => row.title.length > 1 ? row.title : []))
+  const named = new Set(rows.flatMap(row => row.direct ? row.title : []))
+  const eligible = []
+  for (const row of rows) {
+    const { item, title, content, direct } = row
+    const partial = title.length + content.length === 1 && covered.has(title[0] ?? content[0])
+    const recombined = !content.length && title.length > 1 && title.every(term => named.has(term))
+    if (!direct && (partial || recombined)) {
+      row.weight = 0
+      row.reasons = []
+    }
+    if (text && !row.weight && (matchesOnly || !item.pinned)) continue
+    if (item.pinned) row.reasons.push('置顶')
+    eligible.push(row)
+  }
+  const hits = []
+  let remaining = budget
+  for (const { item, weight, reasons } of eligible.sort(byRelevance)) {
+    if (hits.length === limit) break
+    const size = length(item.key) + length(item.text)
+    if (size > remaining) continue
+    remaining -= size
+    hits.push({ entry: item, reason: reasons.join('，') || '最近记录', score: weight })
+  }
+  return { hits, omitted: eligible.length - hits.length }
 }

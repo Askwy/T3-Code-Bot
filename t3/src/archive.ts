@@ -3,7 +3,7 @@ import { archiveScope, endpoint, maxPacket, seal, unseal } from "./core/archive-
 import { namespace } from "./rooms";
 
 type Link = { code: string; cache: Vault; checked: number };
-export type Conflict = { index: string; role: string; kind: "profile"|"identity"|"note"|"forgotten";
+export type Conflict = { index: string; role: string; kind: "profile"|"identity"|"note"|"forgotten"|"erased"|"erasure";
   before: unknown; after: unknown; layer: string };
 export type Preview = { revision: string; added: number; same: number; skipped: number; conflicts: Conflict[] };
 const links = new Map<string, Link>();
@@ -35,11 +35,26 @@ export function checkStore(scope:VaultScope,cache:Vault) {
 export function beginMigration(scope:VaultScope, remote:Vault) {
   checkStore(scope,remote);
   if(!frozen(scope)) {
-    localStorage.setItem(archiveKey(scope),JSON.stringify({store:remote.archiveId,projects:[]}));
+    const pending=JSON.stringify({store:remote.archiveId,projects:[],pending:crypto.randomUUID()});
+    localStorage.setItem(archiveKey(scope),pending);
+    return pending;
   }
+  return undefined;
+}
+// Only a confirmed transaction rollback can release a marker installed by
+// this exact attempt. Lost replies and pre-existing bindings stay frozen.
+export function rollbackMigration(scope:VaultScope, pending:string|undefined, error:unknown) {
+  if(pending && error instanceof Error && "code" in error && error.code==="REJECTED" &&
+    localStorage.getItem(archiveKey(scope))===pending) localStorage.removeItem(archiveKey(scope));
 }
 const offline = "未连接本机档案，已暂停写入与发送。请重新连接并刷新。";
 const stale = "本机档案已更新。请刷新档案，核对变更后再操作。";
+
+// Retain the pairing only. A stale body cannot be used by another mounted
+// project after a shared correction or deletion in this client.
+function clearProjection(link: Link) {
+  link.cache = { ...link.cache, notes: {}, revision: "stale" };
+}
 
 export async function exchange<T>(scope: VaultScope, code: string, message: object): Promise<T> {
   const parts = /^([1-9]\d{3,4})\.([a-f0-9]{64})$/.exec(code.trim());
@@ -97,7 +112,11 @@ export async function verifyArchive(scope: VaultScope, expected: string) {
   const link = connection(scope);
   if (!link) throw Error(offline);
   const result = await exchange<{ revision: string }>(scope, link.code, { op: "check" });
-  if (connection(scope) !== link || result.revision !== expected) throw Error(stale);
+  if (connection(scope) !== link) throw Error(stale);
+  if (result.revision !== expected) {
+    clearProjection(link);
+    throw Object.assign(Error(stale), { code: "ARCHIVE_STALE" });
+  }
   link.checked = Date.now();
 }
 export async function commitArchive(scope: VaultScope, expectedRevision: string, edit: object,
@@ -114,6 +133,9 @@ export async function commitArchive(scope: VaultScope, expectedRevision: string,
   const cache = await exchange<Vault>(scope, link.code, { op: "apply", operationId: crypto.randomUUID(),
     expectedRevision, edit });
   if (connection(scope) !== link) throw Error(stale);
+  for (const other of links.values()) {
+    if (other !== link && other.cache.archiveId === cache.archiveId) clearProjection(other);
+  }
   connect(scope, link.code, cache);
   return cache;
 }
