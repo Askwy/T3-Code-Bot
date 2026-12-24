@@ -148,6 +148,8 @@ export function importMetadata(state, place, id, note, prior) {
   if (note.masked !== undefined) {
     requireValue(note.scope === 'shared' && note.masked === true)
     mask(state, place, id, note.key, true)
+  } else if (prior && note.scope === 'shared') {
+    mask(state, place, id, note.key, false)
   }
   if (note.meta !== undefined) {
     const meta = metadata(note.meta, note.scope, id, state.roles, true)
@@ -253,26 +255,34 @@ export function recallPlan(notes, query = '', options = {}) {
   const hits = []
   const conflicts = []
   let remaining = budget, omitted = 0
-  if (once && active(once, now)) {
-    const [valid] = editMemories([], { op: 'remember', ...plain(once) })
+  function select(note, reason, temporary = false) {
+    const [valid] = editMemories([], { op: 'remember', ...plain(note) })
     const cost = [...valid.key].length + [...valid.text].length
-    groups.delete(memoryKeyId(valid.key))
-    if (cost <= budget && limit > 0) {
-      hits.push({ note: once, reason: '用户指定，仅本次使用', once: true })
+    if (cost <= remaining && hits.length < limit) {
+      hits.push({ note, reason, ...(temporary && { once: true }) })
       remaining -= cost
     } else omitted++
+  }
+  if (once && active(once, now)) {
+    groups.delete(memoryKeyId(once.key))
+    select(once, '用户指定，仅本次使用', true)
   }
   const visible = new Map()
   for (const [key, list] of groups) {
     let note = list[0]
     if (list.length > 1) {
       note = Object.hasOwn(choices, key) && list.find(n => (n.receivedFrom ?? '') === choices[key])
-      if (!note) {
+      if (note) {
+        // Choosing the alternative is meaningful even if the query matched
+        // only the original body. Reserve its place before keyword ranking.
+        const matched = rankMemories([plain(note)], query, { matchesOnly: true }).hits[0]
+        select(note, '用户选择的同名规则' + (matched ? '，' + matched.reason : ''))
+      } else {
         if (list.some(n => rankMemories([plain(n)], query, { matchesOnly }).hits.length)) {
           conflicts.push({ key, choices: list })
         }
-        continue
       }
+      continue
     }
     visible.set(key, note)
   }

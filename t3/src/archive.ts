@@ -5,7 +5,9 @@ import { namespace } from "./rooms";
 type Link = { code: string; cache: Vault; checked: number };
 export type Conflict = { index: string; role: string; kind: "profile"|"identity"|"note"|"forgotten"|"erased"|"erasure";
   before: unknown; after: unknown; layer: string };
-export type Preview = { revision: string; added: number; same: number; skipped: number; conflicts: Conflict[] };
+export type Fallback = { role: string; key: string; text: string; masked: boolean; expiresAt?: string };
+export type Preview = { revision: string; added: number; same: number; skipped: number; conflicts: Conflict[];
+  fallbacks?: Fallback[] };
 const links = new Map<string, Link>();
 export const archiveKey = (scope: VaultScope) => "bot:archive:1:" + scope.environmentId;
 function marker(scope: VaultScope): { store: string; projects: string[] } | null {
@@ -57,28 +59,37 @@ function clearProjection(link: Link) {
 }
 
 export async function exchange<T>(scope: VaultScope, code: string, message: object): Promise<T> {
+  const send = await prepareExchange<T>(scope, code, message);
+  return send();
+}
+
+// Construct and size-check the exact request before freezing the first
+// client. Encryption can reject a merge even if the smaller preview fit.
+export async function prepareExchange<T>(scope: VaultScope, code: string, message: object) {
   const parts = /^([1-9]\d{3,4})\.([a-f0-9]{64})$/.exec(code.trim());
   if (!parts || Number(parts[1]) > 65535 || Number(parts[1]) < 1024) throw Error("请完整粘贴本机连接码。");
   const key = parts[2]!;
   const requestId = crypto.randomUUID();
   const binding = await archiveScope(scope);
   const body = await seal(key, "request", { requestId, binding, message });
-  let result: unknown;
-  try {
-    const response = await fetch("http://127.0.0.1:" + parts[1] + endpoint, {
-      method: "POST", credentials: "omit", cache: "no-store", redirect: "error",
-      headers: { "Content-Type": "application/octet-stream" }, body, signal: AbortSignal.timeout(5000)
-    });
-    if (!response.ok || Number(response.headers.get("Content-Length")) > maxPacket) throw Error();
-    result = await unseal(key, "reply:" + requestId, new Uint8Array(await response.arrayBuffer()));
-  } catch { throw Error(offline); }
-  if (!result || typeof result !== "object") throw Error(offline);
-  if ("error" in result) {
-    const error=Error(typeof result.error === "string" ? result.error : offline);
-    if ("code" in result && result.code==="REJECTED") throw Object.assign(error,{code:"REJECTED"});
-    throw error;
-  }
-  return result as T;
+  return async (): Promise<T> => {
+    let result: unknown;
+    try {
+      const response = await fetch("http://127.0.0.1:" + parts[1] + endpoint, {
+        method: "POST", credentials: "omit", cache: "no-store", redirect: "error",
+        headers: { "Content-Type": "application/octet-stream" }, body, signal: AbortSignal.timeout(5000)
+      });
+      if (!response.ok || Number(response.headers.get("Content-Length")) > maxPacket) throw Error();
+      result = await unseal(key, "reply:" + requestId, new Uint8Array(await response.arrayBuffer()));
+    } catch { throw Error(offline); }
+    if (!result || typeof result !== "object") throw Error(offline);
+    if ("error" in result) {
+      const error=Error(typeof result.error === "string" ? result.error : offline);
+      if ("code" in result && result.code==="REJECTED") throw Object.assign(error,{code:"REJECTED"});
+      throw error;
+    }
+    return result as T;
+  };
 }
 
 export function connect(scope: VaultScope, code: string, cache: Vault) {

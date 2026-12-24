@@ -451,3 +451,64 @@ test('迁移预览在冻结客户端前拒绝容量过大的资料，采用冲�
   assert.equal(revision(a), before)
   assert.equal(view(a).roles[0].soul, roles[0].soul)
 })
+
+test('K02 · 恢复遮蔽备份时保留现有不能重新屏蔽，改名只影响新增条目', async t => {
+  const { a } = await setup(t)
+  apply(a, share, 'lan', 'shared')
+  apply(a, project)
+  apply(a, { op: 'forget', key, maskShared: true })
+  merge(a, seed, 'masked-backup')
+  const backup = a.backup('masked-backup')
+  assert.equal(backup.notes.lan[0].masked, true)
+  apply(a, { op: 'unmask', key }, 'lan', 'shared')
+  const updated = { ...share, op: 'correct', text: '新跨项目顺序' }
+  apply(a, updated, 'lan', 'shared')
+  const choose = choice => {
+    const { conflicts } = a.run({ op: 'preview', data: backup })
+    assert.equal(conflicts.length, 1)
+    return merge(a, backup, randomUUID(), { [conflicts[0].index]: choice })
+  }
+  assert.deepEqual(terms(choose('keep')), [updated.text])
+  const renamed = choose({ rename: '另存标题' })
+  assert.equal(renamed.notes.lan.find(n => n.key === '另存标题').masked, true)
+  assert.deepEqual(terms(renamed), [updated.text])
+  const replaced = choose('incoming')
+  assert.equal(replaced.notes.lan.find(n => n.key === key).masked, true)
+  assert.deepEqual(terms(replaced), [])
+})
+
+test('K02 · 迁移时同步遗忘项目值，明确预览同次迁入的回退值并允许额外屏蔽', async t => {
+  const { a, b } = await setup(t)
+  for (const [db, choice] of [[a, 'incoming'], [b, 'mask']]) {
+    apply(db, project)
+    const data = { roles, notes: { lan: [{ key, scope: 'shared', text: '跟随主语言', pinned: false }] },
+      erasures: [{ scope: 'project', id: 'lan', digest: fingerprint(['project', 'lan', key]) }] }
+    const plan = db.run({ op: 'preview', data })
+    const choices = { [plan.conflicts[0].index]: choice }
+    const preview = db.run({ op: 'preview', data, choices })
+    assert.equal(preview.fallbacks[0].text, '跟随主语言')
+    assert.equal(preview.fallbacks[0].masked, choice === 'mask')
+    const after = db.run({ op: 'merge', data, operationId: randomUUID(), expectedRevision: plan.revision,
+      choices, confirmErasures: true })
+    assert.deepEqual(terms(after), choice === 'mask' ? [] : ['跟随主语言'])
+  }
+})
+
+test('K03 · 明确选不同正文也必须进入本次召回，仍受有效期、条数和字数约束', () => {
+  const key = '渲染后端'
+  const own = { scope: 'project', key, text: 'DirectX', pinned: false }
+  const grant = { ...own, receivedFrom: 'lan', text: 'Vulkan' }
+  const queries = [own, grant]
+  assert.equal(recallPlan(queries, own.text).conflicts.length, 1)
+  const choices = { [key]: 'lan' }
+  const plan = recallPlan(queries, own.text, { choices })
+  assert.equal(plan.hits[0].note.text, 'Vulkan')
+  assert.match(plan.hits[0].reason, /选择/)
+  for (const option of [{ limit: 0 }, { budget: 2 }]) {
+    const short = recallPlan(queries, own.text, { choices, ...option })
+    assert.equal(short.hits.length, 0)
+    assert.equal(short.omitted, 1)
+  }
+  const expired = { ...grant, meta: { expiresAt: '2020-01-01T00:00:00.000Z' } }
+  assert.ok(!JSON.stringify(recallPlan([own, expired], own.text, { choices })).includes(grant.text))
+})

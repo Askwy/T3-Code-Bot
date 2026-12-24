@@ -236,3 +236,17 @@ test('迁移确认 · 只在本次事务确实回滚时解除本次冻结，不�
   assert.equal((await exchange({ op: 'read' })).revision, remote.revision)
   assert.ok(panel.editNote(scope, 'lan', { op: 'remember', scope: 'project', key: '本机编辑', text: '可以继续' }, local.revision))
 })
+
+test('K04 · 最终合并封包超出上限时不冻结客户端，预览成功也必须核验完整请求', async t => {
+  const { service, bridge } = await fixture(t)
+  const { scope, code } = await service('packet')
+  const { maxPacket } = await import('../src/archive-wire.mjs')
+  const preview = { op: 'preview', data: { padding: '' }, choices: {} }
+  const overhead = Buffer.byteLength(JSON.stringify({ requestId: randomUUID(), binding: 'a'.repeat(64), message: preview }))
+  preview.data.padding = 'x'.repeat(maxPacket - 28 - overhead - 20)
+  const send = await bridge.prepareExchange(scope, code, preview)
+  assert.equal(typeof send, 'function')
+  const final = { ...preview, op: 'merge', expectedRevision: 'b'.repeat(64), operationId: randomUUID() }
+  await assert.rejects(bridge.prepareExchange(scope, code, final), /过大/)
+  assert.equal(bridge.frozen(scope), false)
+})

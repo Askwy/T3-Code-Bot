@@ -121,6 +121,7 @@ function mergeErasures(state, key, erasures, originals, resolve, pending) {
   requireValue(Array.isArray(erasures))
   const seen = new Set()
   const removals = []
+  const fallbacks = []
   // Derive all choices from the pre-migration snapshot. In particular,
   // removing a shared value must not change the other layer's conflict id.
   for (const item of erasures) {
@@ -138,12 +139,10 @@ function mergeErasures(state, key, erasures, originals, resolve, pending) {
     const current = originals[id]?.find(n => n.scope === scope && digestKey(scope, id, n.key) === digest)
     if (current) {
       const name = current.key
-      const fallback = scope === 'project' && originals[id].some(n => n.scope === 'shared' &&
-        memoryKeyId(n.key) === memoryKeyId(name))
       const pick = resolve('erasure', role, scope, { key: name, text: '统一档案中有同名记录' },
-        { key: name, text: '此客户端已永久遗忘' + (fallback ? '，同步遗忘会一并屏蔽同键跨项目值' : '') })
-      if (pick !== 'incoming') continue
-      removals.push({ scope, id, name })
+        { key: name, text: '此客户端已永久遗忘' })
+      if (pick !== 'incoming' && pick !== 'mask') continue
+      removals.push({ scope, id, name, pick, role: role.name })
     } else {
       requireValue(!parseMemories(notesFor(state, key, scope)[id] ?? '')
         .some(n => digestKey(scope, id, n.key) === digest), '同一条记录不能同时迁入并遗忘。')
@@ -151,12 +150,23 @@ function mergeErasures(state, key, erasures, originals, resolve, pending) {
     state.forgotten[marker] = 'permanent'
     pending.push(item)
   }
-  for (const { scope, id, name } of removals) {
-    const fallback = scope === 'project' && parseMemories(state.shared[id] ?? '')
-      .some(n => memoryKeyId(n.key) === memoryKeyId(name))
-    changeKnowledge(state, key, id, scope, { op: 'forget', key: name, ...(fallback ? { maskShared: true } : {}) })
+  // Compute fallbacks against the final shared set, after both the incoming
+  // changes and any simultaneous deletions. Preview and commit use this path.
+  for (const item of removals.filter(r => r.scope === 'shared')) {
+    changeKnowledge(state, key, item.id, item.scope, { op: 'forget', key: item.name })
+    delete state.forgotten[deletionKey(key, item.scope, item.id, item.name)]
+  }
+  const projects = removals.filter(r => r.scope === 'project')
+  const finalNotes = projects.length ? knowledgeView(state, key, Date.now(), fingerprint) : {}
+  for (const { scope, id, name, pick, role } of projects) {
+    const fallback = finalNotes[id].find(n => n.scope === 'shared' && memoryKeyId(n.key) === memoryKeyId(name))
+    const maskShared = pick === 'mask' || !!fallback?.masked
+    if (fallback) fallbacks.push({ role, key: name, text: fallback.text, masked: maskShared,
+      ...(fallback.meta?.expiresAt ? { expiresAt: fallback.meta.expiresAt } : {}) })
+    changeKnowledge(state, key, id, scope, { op: 'forget', key: name, ...(fallback ? { maskShared } : {}) })
     delete state.forgotten[deletionKey(key, scope, id, name)]
   }
+  return fallbacks
 }
 
 function merge(state, key, data, choices = {}, pending = []) {
@@ -176,6 +186,7 @@ function merge(state, key, data, choices = {}, pending = []) {
     if (!choice) conflicts.push({ index, kind, role: role.name, layer, before, after })
     if (choice === 'keep') skipped++
     requireValue(!choice || choice === 'keep' || choice === 'incoming' ||
+      (kind === 'erasure' && layer === 'project' && choice === 'mask') ||
       (['note','forgotten'].includes(kind) && typeof choice === 'object' && typeof choice.rename === 'string'))
     return choice
   }
@@ -229,18 +240,23 @@ function merge(state, key, data, choices = {}, pending = []) {
           restore()
           current.push(item); added++; continue
         }
-        // A project can mask a shared item even if a sibling project has
-        // already imported the exact same body.
-        if (original.masked) importMetadata(state, key, id, { key: item.key, scope: layer, masked: true })
         const prior = own[id]?.find(n => n.scope === layer && memoryKeyId(n.key) === memoryKeyId(item.key)) ?? current[at]
         if (prior.text === item.text && prior.pinned === item.pinned &&
-            fingerprint(prior.meta ?? null) === fingerprint(original.meta ?? null)) { same++; continue }
+            fingerprint(prior.meta ?? null) === fingerprint(original.meta ?? null) &&
+            (!data.archiveId || !!prior.masked === !!original.masked)) {
+          // Another project may already have migrated this shared body.
+          // Add only a stricter local mask. A backup with a changed mask
+          // requires a choice, even if the body itself hasn't changed.
+          if (original.masked) importMetadata(state, key, id, { key: item.key, scope: layer, masked: true })
+          same++
+          continue
+        }
         const pick = resolve('note', role, layer, prior, { ...original, ...item })
         if (pick === 'incoming') {
           // Treat a replacement as a correction: never transfer access from
           // the original body to the new one without an explicit grant.
-          if (original.meta) restore(prior)
-          else changeKnowledge(state, key, id, layer, { ...item, op: 'correct' }, true)
+          if (!original.meta) changeKnowledge(state, key, id, layer, { ...item, op: 'correct' }, true)
+          restore(prior)
           current[at] = item
         } else if (pick?.rename) {
           requireValue(!forgotten(state, key, layer, id, pick.rename))
@@ -252,10 +268,10 @@ function merge(state, key, data, choices = {}, pending = []) {
       if (current.length) docs[id] = encodeMemories(current)
     }
   }
-  if (data.erasures !== undefined) mergeErasures(state, key, data.erasures, own, resolve, pending)
+  const fallbacks = data.erasures === undefined ? [] : mergeErasures(state, key, data.erasures, own, resolve, pending)
   requireValue(Object.keys(data.notes).every(id => ids.has(id)) &&
     Object.keys(choices).every(k => used.has(k)))
-  return { added, same, skipped, conflicts }
+  return { added, same, skipped, conflicts, ...(fallbacks.length ? { fallbacks } : {}) }
 }
 
 function globalContent(state) {

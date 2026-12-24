@@ -1,23 +1,26 @@
 import { useEffect, useRef, useState } from "react";
 import { Database, X } from "lucide-react";
-import { beginMigration, checkStore, connect, connection, exchange, linked, rollbackMigration, withProfileLock, type Preview } from "./archive";
+import { beginMigration, checkStore, connect, connection, exchange, linked, prepareExchange,
+  rollbackMigration, withProfileLock, type Fallback, type Preview } from "./archive";
 import { loadVault, type Vault, type VaultScope } from "./storage";
 import { portableNotes } from "./core/knowledge.mjs";
 
 type Props = { scope: VaultScope; onClose: () => void; onReady: (data: Vault) => void };
-type Choice = "keep" | "incoming" | {rename: string};
+type Choice = "keep" | "incoming" | "mask" | {rename: string};
 type Plan = { data: Vault; remote: Vault; preview: Preview; operationId: string };
 const label = (value: unknown) => {
   if (!value || typeof value !== "object") return "无";
   if ("key" in value && "text" in value) {
     const meta = "meta" in value && value.meta && typeof value.meta === "object" ? value.meta : undefined;
     return [value.key, value.text, "pinned" in value && value.pinned && "置顶",
+      "masked" in value && value.masked && "本项目已屏蔽",
       meta && "source" in meta && meta.source, meta && "version" in meta && meta.version,
       meta && "confirmedBy" in meta && meta.confirmedBy,
       meta && "confirmedAt" in meta && typeof meta.confirmedAt === "string" &&
         ("确认于 " + new Date(meta.confirmedAt).toLocaleString("zh-CN")),
       meta && "history" in meta && Array.isArray(meta.history) &&
-        meta.history.map(row=>row.reason + "（" + new Date(row.endedAt).toLocaleString("zh-CN") + "）").join("、"),
+        meta.history.map(row=>"旧值 " + row.text + " · " + row.reason +
+          "（" + new Date(row.endedAt).toLocaleString("zh-CN") + "）").join("、"),
       meta && "expiresAt" in meta && typeof meta.expiresAt === "string" &&
         ("有效至 " + new Date(meta.expiresAt).toLocaleString("zh-CN"))].filter(Boolean).join(" · ");
   }
@@ -36,6 +39,7 @@ export function ArchiveDialog({scope,onClose,onReady}: Props) {
   const [plan, setPlan] = useState<Plan>();
   const [choices, setChoices] = useState<Record<string,Choice>>({});
   const [confirmErasures, confirm] = useState(false);
+  const [fallbacks, setFallbacks] = useState<Fallback[]>([]);
   const open=useRef(true);
   useEffect(()=>{open.current=true;return ()=>{open.current=false}},[]);
   const bound=linked(scope);
@@ -61,6 +65,7 @@ export function ArchiveDialog({scope,onClose,onReady}: Props) {
     if (remote.revision!==preview.revision) throw Error("资料已变化，请重新连接。");
     setChoices({});
     confirm(false);
+    setFallbacks([]);
     setPlan({data,remote,preview,operationId:crypto.randomUUID()});
   }
   async function apply(prepared:Plan,onlyExisting=false) {
@@ -79,13 +84,20 @@ export function ArchiveDialog({scope,onClose,onReady}: Props) {
         const check=await exchange<Preview>(scope,code,{op:"preview",data:prepared.data,choices});
         if(check.revision!==expectedRevision||check.conflicts.length)throw Error("资料已变化，请重新预览。");
         checkSource();
+        if (JSON.stringify(check.fallbacks ?? []) !== JSON.stringify(fallbacks)) {
+          setFallbacks(check.fallbacks ?? []);
+          confirm(false);
+          return;
+        }
       }
+      const send=await prepareExchange<Vault>(scope,code,onlyExisting?{op:"bind",expectedRevision}:
+        {op:"merge",data:prepared.data,choices,operationId:prepared.operationId,expectedRevision,
+          ...(confirmErasures && { confirmErasures: true })});
+      checkSource();
       const pending=beginMigration(scope,prepared.remote);
       let remote:Vault;
       try {
-        remote=await exchange<Vault>(scope,code,onlyExisting?{op:"bind",expectedRevision}:
-          {op:"merge",data:prepared.data,choices,operationId:prepared.operationId,expectedRevision,
-            ...(confirmErasures && { confirmErasures: true })});
+        remote=await send();
       } catch(error) {
         rollbackMigration(scope,pending,error);
         throw error;
@@ -121,7 +133,7 @@ export function ArchiveDialog({scope,onClose,onReady}: Props) {
         </details>
         {plan.preview.conflicts.map(c=>{
           const v=choices[c.index];
-          const choose=(item:Choice)=>{confirm(false);setChoices(s=>({...s,[c.index]:item}))};
+          const choose=(item:Choice)=>{confirm(false);setFallbacks([]);setChoices(s=>({...s,[c.index]:item}))};
           return <fieldset key={c.index} disabled={busy}>
             <legend>{c.role} · {c.layer==="project"?"项目":c.layer==="shared"?"跨项目":"人设"}</legend>
             <p>{c.kind==="forgotten"?"此项已被遗忘":c.kind==="identity"?"同名角色身份不同或标识已停用，请跳过并核对源资料。":"现有 · "+label(c.before)}</p>
@@ -133,12 +145,19 @@ export function ArchiveDialog({scope,onClose,onReady}: Props) {
               {c.kind!=="identity"&&c.kind!=="erased"&&<option value="incoming">
                 {c.kind==="forgotten"?"明确恢复此条":c.kind==="erasure"?"同步永久遗忘，清理此条及受管备份":"采用迁入项"}
               </option>}
+              {c.kind==="erasure"&&c.layer==="project"&&<option value="mask">同步永久遗忘并继续屏蔽同名跨项目值</option>}
               {(c.kind==="note"||c.kind==="forgotten")&&<option value="rename">改名并存</option>}
             </select>
             {typeof v==="object"&&<input aria-label="新记忆键名" value={v.rename} onChange={e=>choose({rename:e.target.value})}/>}
           </fieldset>;
         })}
         <p>迁移含当前项目记忆、角色人设与同一角色的跨项目记忆。切换后本环境旧面板资料只读，其他项目也需分别连接。不会导入聊天、草稿或角色间授权。请在目标档案重新确认接收人。</p>
+        {fallbacks.length>0 && <fieldset role="status">
+          <legend>请核对删除项目项后的跨项目值</legend>
+          {fallbacks.map((n,i)=><p key={i}>{n.role} · {n.key} · {n.text} ·
+            {n.masked?"在本项目继续屏蔽":n.expiresAt && Date.parse(n.expiresAt)<=Date.now()?"已过期":"将重新生效"}</p>)}
+          <p>需要继续屏蔽时，请在上方对应的冲突处理中选择屏蔽，再核对一次。</p>
+        </fieldset>}
         {!!plan.data.erasures?.length && <label>
           <input type="checkbox" disabled={busy||unresolved} checked={confirmErasures}
             onChange={e=>confirm(e.target.checked)}/>
