@@ -1,0 +1,204 @@
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Bot, Check, Columns2, GripHorizontal, Maximize2, Minus, PanelLeft, PanelRight,
+  Plus, Search, SquareArrowOutUpRight, UserRoundPlus, UsersRound, X } from "lucide-react";
+import { Avatar, PortraitSheet } from "./Avatar";
+import type { Layout, PanelProps } from "./entry";
+import { useBotHost } from "./host";
+import { Inspector, PersonaEditor } from "./Inspector";
+import { RoleChat, Tool } from "./RoleChat";
+import { getSession, namespace, setSession } from "./rooms";
+import { loadVault, vaultStorageKey, type Persona, type Vault } from "./storage";
+import "./workspace.css";
+
+const modes = [
+  ["desk", "角色工作台", PanelLeft], ["dock", "右侧随聊", PanelRight],
+  ["split", "双窗并排", Columns2], ["float", "悬浮小窗", SquareArrowOutUpRight],
+] as const;
+type Two = [string,string];
+type Drawer = {roleId:string; seed?:string};
+const byId = (roles:Persona[],id:string) => roles.find(p=>p.id===id);
+const peer = (roles:Persona[],id:string) =>
+  roles.find(r=>r.id==="ze" && r.id!==id) ?? roles.find(r=>r.id!==id);
+const find = (r:Persona, query:string) => (r.name+" "+r.job).toLowerCase().includes(query.trim().toLowerCase());
+
+export default function Workspace({place,layout,change,quote}:PanelProps) {
+  const host = useBotHost(place);
+  const [vault,setVault]=useState(()=>loadVault(place));
+  const roles=vault.roles;
+  const key="bot:focused:"+namespace(place);
+  const [selected,select]=useState(()=>byId(roles,getSession(key))?.id ?? roles[0]!.id);
+  const active=byId(roles,selected)??roles[0]!;
+  const [pair,setPair]=useState<Two>(()=>[active.id,peer(roles,active.id)?.id??""]);
+  const [pick,pickList]=useState(false);
+  const [filter,setFilter]=useState("");
+  const [collapsed,collapse]=useState(false);
+  const [drawer,inspect]=useState<Drawer|null>(null);
+  const [editor,edit]=useState<Persona|null|false>(false);
+  const [stale,warn]=useState(false);
+  const [size,setSize]=useState(0);
+  const [offset,move]=useState<{x:number;y:number}|null>(null);
+  const shell=useRef<HTMLDivElement>(null);
+  const drag=useRef<{id:number;dx:number;dy:number}|null>(null);
+  const split=layout==="split" && roles.length>1;
+  const left=byId(roles,pair[0]) ?? active;
+  const other=byId(roles,pair[1]);
+  const right=other && other.id!==left.id ? other : peer(roles,left.id);
+  const cards=split && right ? [left,right] : [active];
+  const narrow=size>0 && size<660;
+  const float=layout==="float"||layout==="mini";
+  const table=layout==="desk" && !collapsed && !narrow;
+  const memory=drawer&&byId(roles,drawer.roleId);
+  const pinned=layout==="desk" && size>=1030;
+  const storeKey=vaultStorageKey(place);
+  useEffect(()=>{
+    const refresh=(e:StorageEvent)=>{
+      if(e.key===storeKey||e.key===null)warn(true);
+    };
+    window.addEventListener("storage",refresh);
+    return ()=>window.removeEventListener("storage",refresh);
+  },[storeKey]);
+  useEffect(()=>{
+    const node=shell.current;
+    if(!node)return;
+    const observer=new ResizeObserver(([box])=>{if(box)setSize(Math.round(box.contentRect.width))});
+    observer.observe(node);
+    return ()=>observer.disconnect();
+  },[]);
+  function focus(id:string){select(id);setSession(key,id)}
+  function choose(id:string) {
+    if(split && !cards.some(p=>p.id===id)){
+      const replaceLeft=active.id===left.id;
+      setPair(replaceLeft?[id,right!.id]:[left.id,id]);
+    }else if(!split) setPair([id,peer(roles,id)?.id??""]);
+    if(pinned && drawer)inspect({roleId:id});
+    else inspect(null);
+    focus(id); setFilter("");pickList(false);
+  }
+  function swap(mode:Layout|null,id=active.id){
+    if(mode==="split"&&!split)setPair([id,peer(roles,id)?.id??""]);
+    focus(id);inspect(null);edit(false);pickList(false);setFilter("");change(mode);
+  }
+  function save(next:Vault,selectId?:string){
+    setVault(next);warn(false);
+    if (!selectId) return;
+    const id=byId(next.roles,selectId)?.id??next.roles[0]!.id;
+    setPair([id,peer(next.roles,id)?.id??""]);
+    focus(id);inspect(null);pickList(false);setFilter("");
+    if(next.roles.length<2&&layout==="split")change("desk");
+  }
+  function startDrag(e:ReactPointerEvent<HTMLDivElement>){
+    if(!float || e.button!==0 || (e.target as HTMLElement).closest("button"))return;
+    const rect=shell.current?.getBoundingClientRect();
+    if(!rect)return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current={id:e.pointerId,dx:e.clientX-rect.left,dy:e.clientY-rect.top};
+  }
+  function dragWindow(e:ReactPointerEvent<HTMLDivElement>){
+    const moving=drag.current, box=shell.current;
+    if(!moving||!box||moving.id!==e.pointerId||!box.parentElement)return;
+    const region=box.parentElement.getBoundingClientRect();
+    const x=Math.max(0,Math.min(e.clientX-moving.dx-region.left,region.width-box.offsetWidth));
+    const y=Math.max(0,Math.min(e.clientY-moving.dy-region.top,region.height-box.offsetHeight));
+    move({x,y});
+  }
+  function roleButton(r:Persona,mini=false){
+    const on=r.id===active.id;
+    return <button key={r.id} type="button" className={"t3b-row"+(on?" is-on":"")+(mini?" is-mini":"")}
+      data-testid={"t3b-role-"+r.id} title={r.name+" · "+r.job} aria-label={r.name+" · "+r.job}
+      aria-pressed={on} onClick={()=>choose(r.id)}>
+      <Avatar avatar={r.avatar} size={mini?28:36}/>
+      <span className="t3b-row-info"><strong>{r.name}</strong>{!mini&&<small>{r.job}</small>}</span>
+      {!mini && on && <Check size={14}/>}
+    </button>;
+  }
+  function roster(isDrawer:boolean) {
+    const visible=roles.filter(r=>find(r,filter));
+    const manager=byId(visible,"bot");
+    return <aside className={"t3b-rail"+(isDrawer?" is-overlay":"")}>
+      <div className="t3b-railhead"><UsersRound size={15}/><b>我的角色</b><span>{roles.length}</span>
+        <div className="t3b-flex"/>
+        <Tool title="新建角色" test="t3b-create" action={()=>{pickList(false);edit(null)}}><Plus size={17}/></Tool>
+        {isDrawer&&<Tool title="关闭角色列表" action={()=>pickList(false)}><X size={15}/></Tool>}
+      </div>
+      <label className="t3b-filter"><Search size={14}/>
+        <input aria-label="搜索角色" placeholder="搜索名字或职责" value={filter} onChange={e=>setFilter(e.target.value)}/></label>
+      <div className="t3b-roster">
+        {manager&&roleButton(manager)}
+        {manager&&visible.length>1&&<div className="t3b-rule"/>}
+        {visible.filter(p=>p.id!=="bot").map(p=>roleButton(p))}
+        {!visible.length&&<p>没有匹配的角色</p>}
+      </div>
+      <button className="t3b-add" onClick={()=>{pickList(false);edit(null)}}><UserRoundPlus size={15}/>新建角色</button>
+    </aside>;
+  }
+  return <div className="t3b" data-mode={layout} ref={shell} aria-label="Bot 角色面板"
+    style={float&&offset?{left:"clamp(0px,"+offset.x+"px,100% - var(--b-fw))",top:"clamp(0px,"+offset.y+"px,100% - var(--b-fh))",right:"auto"}:undefined}
+    onKeyDown={e=>{
+      if(e.key==="Escape"&&!e.nativeEvent.isComposing){
+        if(editor!==false)edit(false);else if(pick)pickList(false);else if(drawer)inspect(null);else if(!e.defaultPrevented)change(null);
+      }
+      e.stopPropagation();
+    }}>
+    <PortraitSheet/>
+    <div className="t3b-tools" onPointerDown={startDrag} onPointerMove={dragWindow}
+      onLostPointerCapture={()=>{drag.current=null}}>
+      {float && <GripHorizontal size={15} className="t3b-grip"/>}
+      {layout==="mini"?<button className="t3b-mini-title" onClick={()=>swap("float")}>
+        <Avatar avatar={active.avatar} size={23}/>{active.name}</button>:<>
+        <div className="t3b-logo"><Bot size={17}/></div>
+        <span className="t3b-brand">Bot</span>
+        <span className="t3b-project" title={place.root}>{place.project}</span>
+      </>}
+      <div className="t3b-flex"/>
+      {layout!=="mini"&&<nav className="t3b-modes" aria-label="聊天布局">
+        {modes.map(([mode,label,Icon])=>
+          <button key={mode} title={mode==="split"&&roles.length===1?"创建第二个角色后可并排":label}
+            aria-label={label} aria-pressed={mode===layout} data-testid={"t3b-mode-"+mode}
+            disabled={mode==="split"&&roles.length===1} onClick={()=>swap(mode)}>
+            <Icon size={15}/><span>{({desk:"工作台",dock:"随聊",split:"并排",float:"悬浮"})[mode]}</span>
+          </button>)}
+      </nav>}
+      {layout==="desk"&&<Tool title={table?"收起角色列表":"打开角色列表"} action={()=>narrow?pickList(true):collapse(!collapsed)}>
+        <UsersRound size={16}/></Tool>}
+      {float&&<Tool title={layout==="mini"?"展开独立窗口":"最小化"} action={()=>swap(layout==="mini"?"float":"mini")}>
+        {layout==="mini"?<Maximize2 size={14}/>:<Minus size={15}/>}</Tool>}
+      <Tool title="关闭面板并返回主对话" test="t3b-close" action={()=>swap(null)}><X size={16}/></Tool>
+    </div>
+    {layout!=="mini"&&<>
+      {stale&&<div className="t3b-alert" role="status">资料在其他窗口有更新。
+        <button onClick={()=>{try{setVault(loadVault(place));edit(false);inspect(null);warn(false)}catch{warn(true)}}}>重新载入</button></div>}
+      {!table&&<div className="t3b-tabs">
+        <div>{(split&&narrow?cards:roles).map(r=>roleButton(r,true))}</div>
+        <Tool title="我的角色" test="t3b-pick" action={()=>pickList(true)}><UsersRound size={16}/></Tool>
+        <Tool title="新建角色" action={()=>edit(null)}><Plus size={17}/></Tool>
+      </div>}
+      <div className="t3b-content">
+        {table&&roster(false)}
+        <div className={"t3b-work"+(split?" is-paired":"")}>
+          {cards.map(person=>
+            <RoleChat key={person.id} place={place} host={host} person={person}
+              notes={vault.notes[person.id]??[]} revision={vault.revision} focus={person.id===active.id}
+              onFocus={()=>{if(active.id!==person.id)focus(person.id)}} quote={quote}
+              onMemory={seed=>{if(drawer?.roleId===person.id&&!seed)inspect(null);else inspect({roleId:person.id,...(seed?{seed}:{})})}}
+              onChoose={()=>{focus(person.id);pickList(true)}}
+              onNative={()=>change(null)}
+              onSplit={!split&&roles.length>1?()=>swap("split",person.id):undefined}
+              onFloat={!float?()=>swap("float",person.id):undefined}/>
+          )}
+        </div>
+        {memory&&drawer&&<>
+          {!pinned&&<button className="t3b-shade" aria-label="关闭资料" onClick={()=>inspect(null)}/>}
+          <aside className={"t3b-inspector"+(pinned?" is-wide":"")}>
+            <Inspector key={memory.id} scope={place} project={place.project} vault={vault} role={memory}
+              onVault={save} onClose={()=>inspect(null)} onEdit={()=>edit(memory)}
+              {...(drawer.seed?{seed:drawer.seed}:{})} onSeedConsumed={()=>inspect({roleId:memory.id})}/>
+          </aside></>}
+        {pick&&<>
+          <button className="t3b-shade" aria-label="取消选择" onClick={()=>pickList(false)}/>
+          {roster(true)}
+        </>}
+      </div>
+      {editor!==false && <div className="t3b-modal"><PersonaEditor scope={place} vault={vault} role={editor} onVault={save} onClose={()=>edit(false)}/></div>}
+    </>}
+  </div>;
+}

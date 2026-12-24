@@ -1,0 +1,304 @@
+// Local only. This store never sees thread messages, credentials or launch instructions.
+// Each environment is one document: a role deletion or an import is one setItem.
+import {
+  editMemories,
+  encodeMemories,
+  memoryKeyId,
+  parseMemories,
+  recallMemories,
+  validateRoleText,
+  type MemoryChange,
+  type MemoryEntry,
+} from "./core/role-memory.mjs";
+
+export type VaultScope = { environmentId: string; projectId: string; root: string };
+export type Persona = {
+  id: string;
+  name: string;
+  job: string;
+  avatar: string;
+  soul: string;
+  revision: string;
+};
+type Profile = Omit<Persona, "revision">;
+type Layer = "shared" | "project";
+export type MemoryNote = MemoryEntry & { scope: Layer };
+export type Vault = { roles: Persona[]; notes: Record<string, MemoryNote[]>; revision: string };
+
+type Documents = Record<string, string>;
+type Stored = {
+  version: 1;
+  environmentId: string;
+  revision: string;
+  roles: Persona[];
+  shared: Documents;
+  projects: Record<string, Documents>;
+};
+
+const defaults = [
+  ["bot", "项目管家", "全局统筹", "把目标拆成可执行的步骤，跟踪进度、依赖和风险。交接时分清已验证的结果与未完成的工作。"],
+  ["lan", "小岚", "产品设计师", "先理解用户要完成的任务，再给出具体的界面和交互方案。兼顾信息层级、无障碍和窄窗口体验。"],
+  ["ze", "阿泽", "前端开发", "结合现有组件和数据流提出实现方案，说明最小改动、性能影响和验证方法。不把未执行的操作当作结果。"],
+  ["orange", "橙子", "文案编辑", "用自然、简短的中文讲清用户下一步能做什么。给出可直接使用的文案，必要时提供不同语气的备选。"],
+  ["chen", "北辰", "测试工程师", "从可复现步骤入手，核对边界、异常和回归场景。报告问题时说明影响、复现条件和可验证的预期。"],
+  ["he", "青禾", "研究助理", "整理已有资料，标清来源、时间和证据边界。区分事实、推断与尚需验证的假设。"],
+] as const;
+
+const conflict = "角色资料已在其他位置更新，请重新载入后再修改。";
+const corrupt = "本机角色资料无法核验，已保留原记录。请检查本地存储或恢复备份。";
+const invalidScope = "无法确定当前环境或项目，请先打开一个有效的项目。";
+const bindings = new Map<string, string>();
+
+function required(value: unknown, message: string): asserts value {
+  if (!value) throw new Error(message);
+}
+
+function validText(value: unknown): value is string {
+  return typeof value === "string" && !!value.trim() && value.trim() === value &&
+    !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value);
+}
+
+// The host supplies an absolute project root. Ignore drive-letter case, slash
+// direction and trailing separators on Windows, but keep distinct Unix roots.
+function canonicalRoot(path: string) {
+  required(validText(path), invalidScope);
+  const windows = /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(path);
+  const normalized = windows ? path.replaceAll("\\", "/").toLowerCase() : path;
+  required(windows || normalized.startsWith("/"), invalidScope);
+  const parts = normalized.split("/").filter((part) => part && part !== ".");
+  required(parts.length && !parts.includes(".."), invalidScope);
+  return (windows ? "win:" : "posix:") + parts.join("/");
+}
+
+export function vaultStorageKey(scope: VaultScope) {
+  required(validText(scope.environmentId), invalidScope);
+  return "t3code:bot:roles:v1:" + scope.environmentId;
+}
+
+function projectKey(scope: VaultScope) {
+  required(validText(scope.projectId), invalidScope);
+  return JSON.stringify([scope.projectId, canonicalRoot(scope.root)]);
+}
+
+function newId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// A revision observed in project A cannot be used to update project B, even
+// when their underlying environment document is identical. No paths in receipts.
+function revision(scope: VaultScope, state: Stored) {
+  const key = JSON.stringify([state.environmentId, projectKey(scope)]);
+  const nonce = bindings.get(key) ?? newId();
+  bindings.set(key, nonce);
+  return nonce + ":" + state.revision;
+}
+
+function fresh(scope: VaultScope): Stored {
+  return {
+    version: 1,
+    environmentId: scope.environmentId,
+    revision: "initial",
+    roles: defaults.map(([id, name, job, soul]) => ({
+      id, name, job, avatar: id, soul, revision: "initial",
+    })),
+    shared: {},
+    projects: {},
+  };
+}
+
+function profileFields(raw: Profile): Profile {
+  required(raw && typeof raw === "object", "请核对角色资料。");
+  const { id, avatar } = raw;
+  required(typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/u.test(id) &&
+    !(id in Object.prototype) && id !== "prototype" && validateRoleText(id) === id, "角色标识无效。");
+  required(defaults.some(([key]) => avatar === key), "请选择可用的角色头像。");
+  const name = validateRoleText(raw.name);
+  const job = validateRoleText(raw.job);
+  required(!name.includes("\n") && [...name].length <= 32 && !job.includes("\n") &&
+    [...job].length <= 80, "名称限 32 字，角色职责限 80 字，请使用单行文本。");
+  return { id, name, job, avatar, soul: validateRoleText(raw.soul) };
+}
+
+const nameKey = (name: string) => name.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ");
+const isMap = (value: unknown) => !!value && typeof value === "object" && !Array.isArray(value);
+
+function readRaw(key: string) {
+  try {
+    return globalThis.localStorage.getItem(key);
+  } catch {
+    throw new Error("本机存储不可用，请允许 T3 使用本地存储。");
+  }
+}
+
+function decode(raw: string | null, scope: VaultScope): Stored {
+  if (raw === null) return fresh(scope);
+  try {
+    const state: Stored = JSON.parse(raw);
+    required(state.version === 1 && state.environmentId === scope.environmentId &&
+      Object.keys(state).every((key) => ["version", "environmentId", "revision", "roles", "shared", "projects"].includes(key)) &&
+      validText(state.revision) && Array.isArray(state.roles) && state.roles.length &&
+      isMap(state.shared) && isMap(state.projects), corrupt);
+    const ids = new Set<string>();
+    const names = new Set<string>();
+    state.roles = state.roles.map((r) => {
+      const profile = profileFields(r);
+      const alias = nameKey(profile.name);
+      required(Object.keys(r).every((key) => ["id", "name", "avatar", "job", "soul", "revision"].includes(key)) &&
+        validText(r.revision) && !ids.has(profile.id) && !names.has(alias), corrupt);
+      ids.add(profile.id);
+      names.add(alias);
+      return { ...profile, revision: r.revision };
+    });
+    for (const [key, docs] of Object.entries(state.projects)) {
+      required(key.startsWith("[") && isMap(docs), corrupt);
+    }
+    for (const docs of [state.shared, ...Object.values(state.projects)]) {
+      required(Object.entries(docs).every(([id, text]) => ids.has(id) && typeof text === "string"), corrupt);
+    }
+    return state;
+  } catch {
+    throw new Error(corrupt);
+  }
+}
+
+function scoped(entries: MemoryEntry[], scope: Layer): MemoryNote[] {
+  return entries.map((entry) => ({ ...entry, scope }));
+}
+
+function project(scope: VaultScope, state: Stored): Vault {
+  const local = state.projects[projectKey(scope)];
+  const notes: Vault["notes"] = Object.create(null);
+  for (const { id } of state.roles) {
+    notes[id] = [
+      ...scoped(parseMemories(local?.[id] ?? ""), "project"),
+      ...scoped(parseMemories(state.shared[id] ?? ""), "shared"),
+    ];
+  }
+  return { roles: state.roles, notes, revision: revision(scope, state) };
+}
+
+export function loadVault(scope: VaultScope): Vault {
+  return project(scope, decode(readRaw(vaultStorageKey(scope)), scope));
+}
+
+function update(
+  scope: VaultScope,
+  expectedRevision: string,
+  change: (state: Stored) => boolean,
+): Vault {
+  const key = vaultStorageKey(scope);
+  const raw = readRaw(key);
+  const state = decode(raw, scope);
+  required(revision(scope, state) === expectedRevision, conflict);
+  const changed = change(state);
+  if (changed) state.revision = newId();
+  const next = project(scope, state);
+  // The synchronous UI API uses optimistic conflict detection. A stale tab
+  // must refresh rather than silently replacing another window's edits.
+  required(readRaw(key) === raw, conflict);
+  if (!changed) return next;
+  const value = JSON.stringify(state);
+  try {
+    globalThis.localStorage.setItem(key, value);
+  } catch {
+    throw new Error("未能保存角色资料，请检查本机存储空间与权限。");
+  }
+  required(readRaw(key) === value, conflict);
+  return next;
+}
+
+export function savePersona(scope: VaultScope, profile: Profile, expectedRevision: string): Vault {
+  const fields = profileFields(profile);
+  return update(scope, expectedRevision, (state) => {
+    required(!state.roles.some((r) => r.id !== fields.id && nameKey(r.name) === nameKey(fields.name)),
+      "已有同名角色，请更换名字。");
+    const at = state.roles.findIndex((r) => r.id === fields.id);
+    const next = { ...fields, revision: newId() };
+    if (at < 0) state.roles.push(next);
+    else state.roles[at] = next;
+    return true;
+  });
+}
+
+export function removePersona(scope: VaultScope, id: string, expectedRevision: string): Vault {
+  return update(scope, expectedRevision, (state) => {
+    required(state.roles.some((r) => r.id === id), "未找到该角色。");
+    required(state.roles.length > 1, "请至少保留一个角色。");
+    state.roles = state.roles.filter((role) => role.id !== id);
+    delete state.shared[id];
+    for (const [key, docs] of Object.entries(state.projects)) {
+      delete docs[id];
+      if (!Object.keys(docs).length) delete state.projects[key];
+    }
+    return true;
+  });
+}
+
+function changeNotes(
+  scope: VaultScope, id: string, layer: Layer, expectedRevision: string,
+  edit: (entries: MemoryEntry[]) => MemoryEntry[],
+) {
+  required(layer === "shared" || layer === "project", "记忆范围无效。");
+  return update(scope, expectedRevision, (state) => {
+    required(state.roles.some((r) => r.id === id), "未找到该角色。");
+    const binding = projectKey(scope);
+    const docs = layer === "shared" ? state.shared : (state.projects[binding] ?? {});
+    const before = docs[id] ?? "";
+    const after = encodeMemories(edit(parseMemories(before)));
+    if (after === before) return false;
+    if (after) docs[id] = after;
+    else delete docs[id];
+    if (layer === "project") {
+      if (Object.keys(docs).length) state.projects[binding] = docs;
+      else delete state.projects[binding];
+    }
+    return true;
+  });
+}
+
+export function editNote(
+  scope: VaultScope, id: string, change: MemoryChange & { scope: Layer }, expectedRevision: string,
+): Vault {
+  const { scope: layer, ...op } = change;
+  return changeNotes(scope, id, layer, expectedRevision, (entries) => editMemories(entries, op));
+}
+
+export function importNotes(
+  scope: VaultScope, id: string, text: string, layer: Layer, expectedRevision: string,
+): Vault {
+  const incoming = parseMemories(text);
+  return changeNotes(scope, id, layer, expectedRevision, (entries) => {
+    const existing = new Map(entries.map((entry) => [memoryKeyId(entry.key), entry]));
+    for (const item of incoming) {
+      const current = existing.get(memoryKeyId(item.key));
+      if (!current) entries.push(item);
+      else required(current.text === item.text && current.pinned === item.pinned,
+        "同名记忆的内容或置顶状态有差异，请先核对。");
+    }
+    return entries;
+  });
+}
+
+function layerEntries(notes: MemoryNote[], layer: Layer) {
+  return notes.filter((item) => item.scope === layer).map(({ key, text, pinned }) => ({ key, text, pinned }));
+}
+
+export function exportNotes(notes: MemoryNote[], layer: Layer) {
+  required(layer === "shared" || layer === "project", "记忆范围无效。");
+  return encodeMemories(layerEntries(notes, layer));
+}
+
+export function recall(notes: MemoryNote[], query: string): MemoryNote[] {
+  const local = layerEntries(notes, "project");
+  const keys = new Set(local.map((entry) => memoryKeyId(entry.key)));
+  const shared = layerEntries(notes, "shared").filter((entry) => !keys.has(memoryKeyId(entry.key)));
+  // Only the lookup uses the bounded plain-text query. The original message
+  // remains with the host and is never cached, logged or sent by this module.
+  const words = Array.from(query.slice(0, 8192).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " "))
+    .slice(0, 4096).join("");
+  return recallMemories([...shared, ...local], words).map((entry) => ({
+    ...entry,
+    scope: keys.has(memoryKeyId(entry.key)) ? "project" : "shared",
+  }));
+}

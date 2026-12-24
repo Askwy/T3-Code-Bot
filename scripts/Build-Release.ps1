@@ -107,12 +107,23 @@ foreach ($folder in (@($patterns.Keys) + @('examples', 'panel', 'scripts'))) {
 }
 $relative = [IO.Path]::GetRelativePath($sourceRoot, $dest).Replace('\', '/')
 if ($dest -eq [IO.Path]::GetPathRoot($dest) -or $dest -match '(^|[\\/])\.git([\\/]|$)' -or
-    $relative -match '^(\.|src|test|tests|docs|examples|panel|scripts)(/|$)') {
+    $relative -match '^(\.|src|test|tests|docs|examples|panel|scripts|t3)(/|$)') {
     throw 'Choose a dedicated output directory outside the source files.'
 }
 foreach ($name in 'CHANGELOG.md', 'SECURITY.md', 'KNOWN_ISSUES.md', 'LICENSE', 'scripts/soak.mjs', 'scripts/install.mjs') {
     if (Test-Path -LiteralPath (Join-Path $sourceRoot $name)) { $fixed += $name }
 }
+# Only the extension layer is distributed here. Do not collect upstream,
+# local browser profiles, captured conversations or a user's active frontend.
+foreach ($folder in 't3','t3/src','t3/src/core','t3/patches') {
+    Assert-BuildDirectory (Join-Path $sourceRoot $folder)
+}
+$fixed += @('t3/README.md','t3/prepare.mjs','t3/Build-Frontend.ps1','t3/Build-Panel.cmd','t3/LICENSE-T3.txt',
+    't3/patches/preserve-usage.patch','t3/patches/README.md','t3/src/core/role-memory.d.mts',
+    't3/src/Avatar.tsx','t3/src/avatars.svg','t3/src/entry.css','t3/src/entry.tsx','t3/src/host.ts',
+    't3/src/host.test.ts','t3/src/Inspector.tsx','t3/src/inspector.css','t3/src/RoleChat.tsx',
+    't3/src/rooms.ts','t3/src/storage.ts','t3/src/storage.test.ts','t3/src/workspace.css',
+    't3/src/Workspace.tsx','t3/src/Bot.browser.test.tsx','t3/src/Rooms.browser.test.tsx')
 foreach ($folder in $patterns.Keys) {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $sourceRoot $folder) -Force -File) {
         if ($file.Name -cnotmatch $patterns[$folder] -or $file.Name.StartsWith('.')) { continue }
