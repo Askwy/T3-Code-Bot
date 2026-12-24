@@ -39,12 +39,33 @@ export function write(db, operation) {
   }
 }
 
+// Two new connections can both hold a read lock while switching a fresh
+// database to WAL. SQLite can report BUSY immediately in this case. Retry
+// only that idempotent setup statement, never the caller's transaction.
+function enableWal(db) {
+  const deadline = performance.now() + 10000
+  for (let retry = 0; ; retry++) {
+    try {
+      db.exec('PRAGMA journal_mode=WAL')
+      break
+    } catch (error) {
+      const delay = Math.min(5 * 2 ** retry, 80)
+      if (error.errcode !== 5 || retry >= 8 || deadline - performance.now() <= delay) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay)
+      const remaining = Math.floor(deadline - performance.now())
+      if (remaining < 1) throw error
+      db.exec('PRAGMA busy_timeout=' + remaining)
+    }
+  }
+}
+
 export function openStore(home = dataHome()) {
   const memory = home === ':memory:'
   if (!memory) mkdirSync(home, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(memory ? home : path.join(home, 'state.sqlite'), { timeout: 10000 })
   try {
-    db.exec('PRAGMA busy_timeout=10000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;')
+    if (!memory) enableWal(db)
+    db.exec('PRAGMA busy_timeout=10000; PRAGMA foreign_keys=ON;')
     write(db, () => {
       const schema = db.prepare('PRAGMA user_version').get().user_version
       if (schema > 4) throw new Error('本机数据由较新版本创建，请使用相应版本的 dynamic-dev')
