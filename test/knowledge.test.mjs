@@ -348,6 +348,18 @@ test('共享写入先检查其他项目的接收容量，拒绝整次超额写�
     fixture.prepare('UPDATE archive_v2 SET body=? WHERE id=1').run(JSON.stringify({ ...prior, ...state }))
   } finally { fixture.close() }
   assert.equal(view(a).notes.ze.length, 1000)
+  // At the limit a migration may add a shared item while removing one
+  // locally held project note. Only the final authorized set must fit.
+  const replacement = { roles: [roles[1]], notes: { ze: [{ scope: 'shared', key: '迁入偏好', text: '更紧凑', pinned: false }] },
+    erasures: [{ scope: 'project', id: 'ze', digest: fingerprint(['project', 'ze', '键1']) }] }
+  const trial = a.run({ op: 'preview', data: replacement })
+  const decisions = { [trial.conflicts[0].index]: 'incoming' }
+  assert.deepEqual(a.run({ op: 'preview', data: replacement, choices: decisions }).conflicts, [])
+  const full = a.run({ op: 'merge', operationId: randomUUID(), data: replacement, choices: decisions,
+    expectedRevision: trial.revision, confirmErasures: true })
+  assert.equal(full.notes.ze.length, 1000)
+  assert.ok(full.notes.ze.some(n => n.key === '迁入偏好'))
+  assert.ok(!full.notes.ze.some(n => n.key === '键1' && !n.receivedFrom))
   const before = revision(b)
   assert.throws(() => apply(b, share, 'ze', 'shared'), /过多/)
   assert.equal(revision(b), before)
@@ -511,4 +523,53 @@ test('K03 · 明确选不同正文也必须进入本次召回，仍受有效期�
   }
   const expired = { ...grant, meta: { expiresAt: '2020-01-01T00:00:00.000Z' } }
   assert.ok(!JSON.stringify(recallPlan([own, expired], own.text, { choices })).includes(grant.text))
+})
+
+test('K02 · 同步遗忘后还有获准的同名项目规则，预览如实说明项目值优先', async t => {
+  const { a } = await setup(t)
+  apply(a, project)
+  apply(a, { ...project, text: '阿泽自己的旧布局', meta: { kind: 'decision', source: '旧项目' },
+    confirmRecipients: false }, 'ze')
+  const data = { roles: [roles[1]], notes: { ze: [{ scope: 'shared', key, text: share.text, pinned: false }] },
+    erasures: [{ scope: 'project', id: 'ze', digest: fingerprint(['project', 'ze', key]) }] }
+  const first = a.run({ op: 'preview', data })
+  const choices = { [first.conflicts[0].index]: 'incoming' }
+  const checked = a.run({ op: 'preview', data, choices })
+  assert.equal(checked.fallbacks[0].projectRules, 1)
+  const after = a.run({ op: 'merge', operationId: randomUUID(), data, choices,
+    expectedRevision: first.revision, confirmErasures: true })
+  assert.deepEqual(terms(after, 'ze'), [project.text])
+})
+
+test('K03 · 另一条规则过期后保留有效的本次选择，过期的选择本身不能保留', () => {
+  const key = '渲染后端'
+  const now = Date.parse('2026-12-24T10:00:00.000Z')
+  const own = { scope: 'project', key, text: 'DirectX', pinned: false, meta: { expiresAt: new Date(now).toISOString() } }
+  const other = { scope: 'project', key, text: 'Vulkan', pinned: false, receivedFrom: 'lan' }
+  const data = [own, other]
+  const choices = { [key]: 'lan' }
+  assert.equal(recallPlan(data, 'DirectX', { now: now - 1 }).conflicts.length, 1)
+  assert.equal(recallPlan(data, 'DirectX', { choices, now: now - 1 }).hits[0].note.text, other.text)
+  assert.equal(recallPlan(data, 'DirectX', { choices, now }).hits[0].note.text, other.text)
+  assert.deepEqual(recallPlan(data, 'DirectX', { choices: { [key]: '' }, now }).hits, [])
+})
+
+test('单层已满时，先移除明确遗忘的旧键再校验最终 200 条，不提交未解决的冲突', async t => {
+  const { a } = await setup(t)
+  const rows = Array.from({ length: 200 }, (_, i) => ({ key: '布局' + i, text: '旧值', scope: 'project', pinned: false }))
+  const prior = merge(a, { roles, notes: { lan: rows } })
+  const data = { roles, notes: { lan: [{ key: '新键', text: '新值', scope: 'project', pinned: false }] },
+    erasures: [{ scope: 'project', id: 'lan', digest: fingerprint(['project', 'lan', rows[0].key]) }] }
+  const plan = a.run({ op: 'preview', data })
+  assert.equal(plan.conflicts.length, 1)
+  const choose = value => ({ [plan.conflicts[0].index]: value })
+  assert.throws(() => a.run({ op: 'preview', data, choices: choose('keep') }), /200/)
+  assert.equal(revision(a), prior.revision)
+  const reviewed = a.run({ op: 'preview', data, choices: choose('incoming') })
+  assert.deepEqual(reviewed.conflicts, [])
+  const result = a.run({ op: 'merge', expectedRevision: prior.revision, operationId: randomUUID(),
+    data, choices: choose('incoming'), confirmErasures: true })
+  assert.equal(result.notes.lan.length, 200)
+  assert.equal(result.notes.lan.at(-1).text, '新值')
+  assert.equal(result.notes.lan.some(n => n.key === rows[0].key), false)
 })

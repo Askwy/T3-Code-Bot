@@ -112,7 +112,7 @@ it("迁移时单独核对本机遗忘标记，不允许绕过或无确认地删�
         expect(message.choices).toEqual({ first: "incoming" });
       }
       const reply = message.op === "preview" ? { revision: "remote", added: 0, same: 6, skipped: 0,
-        ...(message.choices ? { fallbacks: [{ role: "小岚", key: "字号", text: "全局字号", masked: false }] } : {}),
+        ...(message.choices ? { fallbacks: [{ role: "小岚", key: "字号", text: "全局字号", masked: false, projectRules: 1 }] } : {}),
         conflicts: message.choices ? [] : [
         { index: "first", kind: "erasure", layer: "project", role: "小岚",
           before: { key: "字号", text: "统一档案中有同名记录" }, after: { key: "字号", text: "此客户端已永久遗忘" } },
@@ -135,7 +135,7 @@ it("迁移时单独核对本机遗忘标记，不允许绕过或无确认地删�
     await userEvent.selectOptions(ui.getByLabelText("小岚的冲突处理"), "incoming");
     await userEvent.click(confirm);
     await userEvent.click(submit);
-    await expect.element(ui.getByText(/全局字号/u)).toBeVisible();
+    await expect.element(ui.getByText(/全局字号.*项目规则优先/u)).toBeVisible();
     expect(frozen(place)).toBe(false);
     await expect.element(submit).toBeDisabled();
     expect(calls).toEqual(["read", "preview", "preview"]);

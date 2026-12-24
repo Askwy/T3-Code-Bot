@@ -121,7 +121,6 @@ function mergeErasures(state, key, erasures, originals, resolve, pending) {
   requireValue(Array.isArray(erasures))
   const seen = new Set()
   const removals = []
-  const fallbacks = []
   // Derive all choices from the pre-migration snapshot. In particular,
   // removing a shared value must not change the other layer's conflict id.
   for (const item of erasures) {
@@ -143,28 +142,41 @@ function mergeErasures(state, key, erasures, originals, resolve, pending) {
         { key: name, text: '此客户端已永久遗忘' })
       if (pick !== 'incoming' && pick !== 'mask') continue
       removals.push({ scope, id, name, pick, role: role.name })
-    } else {
-      requireValue(!parseMemories(notesFor(state, key, scope)[id] ?? '')
-        .some(n => digestKey(scope, id, n.key) === digest), '同一条记录不能同时迁入并遗忘。')
     }
     state.forgotten[marker] = 'permanent'
     pending.push(item)
   }
-  // Compute fallbacks against the final shared set, after both the incoming
-  // changes and any simultaneous deletions. Preview and commit use this path.
-  for (const item of removals.filter(r => r.scope === 'shared')) {
-    changeKnowledge(state, key, item.id, item.scope, { op: 'forget', key: item.name })
-    delete state.forgotten[deletionKey(key, item.scope, item.id, item.name)]
-  }
-  const projects = removals.filter(r => r.scope === 'project')
-  const finalNotes = projects.length ? knowledgeView(state, key, Date.now(), fingerprint) : {}
-  for (const { scope, id, name, pick, role } of projects) {
-    const fallback = finalNotes[id].find(n => n.scope === 'shared' && memoryKeyId(n.key) === memoryKeyId(name))
+  // Remove accepted deletions before adding new records. Do not serialize
+  // or size-check a transient over-limit layer or recipient view.
+  for (const { scope, id, name, pick } of removals) {
+    const fallback = scope === 'project' && originals[id].find(n => n.scope === 'shared' &&
+      memoryKeyId(n.key) === memoryKeyId(name))
     const maskShared = pick === 'mask' || !!fallback?.masked
-    if (fallback) fallbacks.push({ role, key: name, text: fallback.text, masked: maskShared,
-      ...(fallback.meta?.expiresAt ? { expiresAt: fallback.meta.expiresAt } : {}) })
-    changeKnowledge(state, key, id, scope, { op: 'forget', key: name, ...(fallback ? { maskShared } : {}) })
+    if (scope === 'project') {
+      const exists = parseMemories(state.shared[id] ?? '').some(n => memoryKeyId(n.key) === memoryKeyId(name))
+      changeKnowledge(state, key, id, scope, { op: 'forget', key: name, ...(exists ? { maskShared } : {}) })
+    } else changeKnowledge(state, key, id, scope, { op: 'forget', key: name })
     delete state.forgotten[deletionKey(key, scope, id, name)]
+  }
+  return removals.filter(r => r.scope === 'project')
+}
+
+function migrationFallbacks(state, key, projects) {
+  if (!projects.length) return []
+  for (const { id, name, pick } of projects) {
+    if (pick === 'mask' && parseMemories(state.shared[id] ?? '').some(n => memoryKeyId(n.key) === memoryKeyId(name))) {
+      importMetadata(state, key, id, { key: name, scope: 'shared', masked: true })
+    }
+  }
+  const finalNotes = knowledgeView(state, key, Date.now(), fingerprint)
+  const fallbacks = []
+  for (const { id, name, role } of projects) {
+    const matches = finalNotes[id].filter(n => memoryKeyId(n.key) === memoryKeyId(name))
+    const fallback = matches.find(n => n.scope === 'shared')
+    if (!fallback) continue
+    const projectRules = matches.filter(n => n.receivedFrom).length
+    fallbacks.push({ role, key: name, text: fallback.text, masked: !!fallback.masked, projectRules,
+      ...(fallback.meta?.expiresAt ? { expiresAt: fallback.meta.expiresAt } : {}) })
   }
   return fallbacks
 }
@@ -190,6 +202,7 @@ function merge(state, key, data, choices = {}, pending = []) {
       (['note','forgotten'].includes(kind) && typeof choice === 'object' && typeof choice.rename === 'string'))
     return choice
   }
+  const removed = data.erasures === undefined ? [] : mergeErasures(state, key, data.erasures, own, resolve, pending)
   for (const input of data.roles) {
     const role = profile(input)
     const id = role.id
@@ -265,10 +278,10 @@ function merge(state, key, data, choices = {}, pending = []) {
           current.push(item)
         }
       }
-      if (current.length) docs[id] = encodeMemories(current)
+      if (current.length && !conflicts.length) docs[id] = encodeMemories(current)
     }
   }
-  const fallbacks = data.erasures === undefined ? [] : mergeErasures(state, key, data.erasures, own, resolve, pending)
+  const fallbacks = conflicts.length ? [] : migrationFallbacks(state, key, removed)
   requireValue(Object.keys(data.notes).every(id => ids.has(id)) &&
     Object.keys(choices).every(k => used.has(k)))
   return { added, same, skipped, conflicts, ...(fallbacks.length ? { fallbacks } : {}) }

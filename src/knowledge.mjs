@@ -270,8 +270,9 @@ export function recallPlan(notes, query = '', options = {}) {
   const visible = new Map()
   for (const [key, list] of groups) {
     let note = list[0]
-    if (list.length > 1) {
-      note = Object.hasOwn(choices, key) && list.find(n => (n.receivedFrom ?? '') === choices[key])
+    const chosen = Object.hasOwn(choices, key) && note.scope === 'project'
+    if (list.length > 1 || chosen) {
+      note = chosen && list.find(n => (n.receivedFrom ?? '') === choices[key])
       if (note) {
         // Choosing the alternative is meaningful even if the query matched
         // only the original body. Reserve its place before keyword ranking.

@@ -155,7 +155,8 @@ export function ArchiveDialog({scope,onClose,onReady}: Props) {
         {fallbacks.length>0 && <fieldset role="status">
           <legend>请核对删除项目项后的跨项目值</legend>
           {fallbacks.map((n,i)=><p key={i}>{n.role} · {n.key} · {n.text} ·
-            {n.masked?"在本项目继续屏蔽":n.expiresAt && Date.parse(n.expiresAt)<=Date.now()?"已过期":"将重新生效"}</p>)}
+            {n.masked?"在本项目继续屏蔽":n.expiresAt && Date.parse(n.expiresAt)<=Date.now()?"已过期":
+              n.projectRules?"仍有 "+n.projectRules+" 条获准的同名项目记录，项目规则优先":"将重新生效"}</p>)}
           <p>需要继续屏蔽时，请在上方对应的冲突处理中选择屏蔽，再核对一次。</p>
         </fieldset>}
         {!!plan.data.erasures?.length && <label>
