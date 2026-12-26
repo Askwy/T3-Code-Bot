@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
-  renameSync, rmSync, writeFileSync } from 'node:fs'
+  renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -155,6 +155,25 @@ test('C02 · 仅明确登记写独立待办，同一请求重开后重试只返�
 const tool = { kind: 'tool', command: 'echo PRIVATE-COMMAND', location: 'C:\\PRIVATE-LOCATION',
   summary: '滑块回归测试', exitCode: 0 }
 
+test('W04 · 看板只暴露分工和统计，不推断缺失的费用，活动中的执行不算阻塞', async t => {
+  const { open, start } = await fixture(t)
+  const job = start()
+  const board = await open()
+  const current = () => read(board).tasks.find(row => row.id === job.requestId)
+  const { attempt } = job.send('attempt.reserve', { artifact: job.artifact, step: '样式', attempt: 1,
+    channel: 'native', role: 'implement' })
+  assert.equal(current().roleUsage[0].reserved, 1)
+  assert.equal(current().usage.calls, 0)
+  job.send('attempt.record', { attemptId: attempt.id, state: 'running', workerId: 'PRIVATE-WORKER',
+    taskId: 'PRIVATE-TASK' })
+  assert.equal(current().blocker, undefined)
+  assert.deepEqual(current().usage, { calls: 1, unknown: 0, tokens: null, costUsd: null })
+  job.send('attempt.record', { attemptId: attempt.id, state: 'succeeded' })
+  assert.equal(current().roleUsage[0].missing.costUsd, 1)
+  assert.equal(current().ready, false)
+  assert.doesNotMatch(JSON.stringify(current()), /PRIVATE|workerId|taskId|receipt|controller/i)
+})
+
 test('C04 · 执行成功和验证失败分开显示，变更成果后旧依据失效，完成后也会重新核对', async t => {
   const { a, open, start } = await fixture(t)
   const job = start()
@@ -186,12 +205,14 @@ test('C04 · 执行成功和验证失败分开显示，变更成果后旧依据�
   assert.equal(changed.acceptance, 'pending')
   job.evidence(tool, changed.artifact)
   assert.equal(current().acceptance, 'pending')
+  assert.equal(current().ready, true)
   job.finish(changed.artifact)
   assert.equal(current().state, 'completed')
   assert.equal(current().acceptance, 'verified')
   writeFileSync(file, '第三版')
   const stale = current()
   assert.equal(stale.state, 'completed')
+  assert.equal(stale.ready, false)
   assert.equal(stale.acceptance, 'pending')
   assert.match(stale.blocker, /成果已变化/)
   assert.ok(stale.evidence.every(line => line.includes('旧版本')))
@@ -458,4 +479,34 @@ test('C02 · 关闭服务后登记库丢失或换成其他文件，只能查询�
   assert.throws(()=>replacement.run({...retry,ledgerId:originalLedger}),/登记库/)
   assert.throws(()=>replacement.run(retry),/原登记/)
   assert.equal(read(replacement).tasks.length,1)
+})
+
+test('C02 · 登记库临时日志在核对时消失，保留原回执且仍拒绝附属文件硬链接', async t => {
+  const { open, local, base } = await fixture(t)
+  const board = await open()
+  const register = forStore(read(board).storeId)
+  const receipt = board.run(register())
+  const journal = local + '-journal'
+  // Reproduce the exact ordering of a concurrent SQLite commit. Only remove
+  // the empty journal we just created in the isolated test directory.
+  writeFileSync(journal, '', { flag: 'wx' })
+  const original = realpathSync.native
+  let removed = false
+  const hook = t.mock.method(realpathSync, 'native', (file, ...args) => {
+    if (file === journal && !removed) {
+      removed = true
+      unlinkSync(journal)
+    }
+    return original(file, ...args)
+  })
+  try {
+    assert.deepEqual(board.run(register()), receipt)
+    assert.equal(removed, true)
+  } finally { hook.mock.restore() }
+  assert.equal(read(board).tasks.length, 1)
+  const sentinel = path.join(base, 'unrelated')
+  writeFileSync(sentinel, 'preserve', { flag: 'wx' })
+  linkSync(sentinel, journal)
+  assert.throws(() => read(board))
+  assert.equal(readFileSync(sentinel, 'utf8'), 'preserve')
 })

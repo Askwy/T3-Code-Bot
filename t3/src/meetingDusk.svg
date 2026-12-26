@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="mtfilm-sky" gradientUnits="userSpaceOnUse" x2="0" y2="205">
+      <stop stop-color="#45417e"/>
+      <stop offset=".27" stop-color="#9769a9"/>
+      <stop offset=".52" stop-color="#f28a9d"/>
+      <stop offset=".79" stop-color="#ffb780"/>
+      <stop offset="1" stop-color="#ffdd9d"/>
+    </linearGradient>
+    <radialGradient id="mtfilm-afterglow">
+      <stop stop-color="#fff6b3"/>
+      <stop offset=".22" stop-color="#ffdb80" stop-opacity=".97"/>
+      <stop offset=".45" stop-color="#ffa668" stop-opacity=".73"/>
+      <stop offset=".76" stop-color="#fc788d" stop-opacity=".33"/>
+      <stop offset="1" stop-color="#fc818e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mtfilm-cloud" x2="0" y2="1">
+      <stop stop-color="#5b4b92"/>
+      <stop offset=".68" stop-color="#b1649a"/>
+      <stop offset="1" stop-color="#ff9d91"/>
+    </linearGradient>
+    <radialGradient id="mtfilm-flare">
+      <stop stop-color="#fffccd"/>
+      <stop offset=".48" stop-color="#ffed9f" stop-opacity=".9"/>
+      <stop offset=".65" stop-color="#ffd55c" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#ffac56" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mtfilm-disc" x2="0" y2="1">
+      <stop stop-color="#ffffed"/>
+      <stop offset=".7" stop-color="#fffed2"/>
+      <stop offset="1" stop-color="#fff3ad"/>
+    </linearGradient>
+    <linearGradient id="mtfilm-far" gradientUnits="userSpaceOnUse" x1="232" x2="618">
+      <stop stop-color="#9c6297"/>
+      <stop offset=".47" stop-color="#fa987e"/>
+      <stop offset=".56" stop-color="#ffa964"/>
+      <stop offset=".76" stop-color="#cd6a84"/>
+      <stop offset="1" stop-color="#7e558a"/>
+    </linearGradient>
+    <linearGradient id="mtfilm-summit" gradientUnits="userSpaceOnUse" x1="66" y1="115" x2="350" y2="188">
+      <stop stop-color="#514581"/>
+      <stop offset=".34" stop-color="#81558e"/>
+      <stop offset=".77" stop-color="#bf6e8e"/>
+      <stop offset="1" stop-color="#f09788"/>
+    </linearGradient>
+    <linearGradient id="mtfilm-ice" x2=".36" y2="1">
+      <stop stop-color="#ffb597"/>
+      <stop offset=".55" stop-color="#ee8a92"/>
+      <stop offset="1" stop-color="#bc648a"/>
+    </linearGradient>
+    <linearGradient id="mtfilm-valley" gradientUnits="userSpaceOnUse" x1="185" y1="146" x2="533" y2="204">
+      <stop stop-color="#49427e"/>
+      <stop offset=".54" stop-color="#b46088"/>
+      <stop offset=".72" stop-color="#ef907c"/>
+      <stop offset="1" stop-color="#70497b"/>
+    </linearGradient>
+    <linearGradient id="mtfilm-fog" x2="0" y2="1">
+      <stop stop-color="#f48893" stop-opacity="0"/>
+      <stop offset="1" stop-color="#ffc790" stop-opacity=".75"/>
+    </linearGradient>
+    <linearGradient id="mtfilm-hill" gradientUnits="userSpaceOnUse" x1="242" y1="154" x2="242" y2="227">
+      <stop stop-color="#312e60"/>
+      <stop offset=".6" stop-color="#625086"/>
+      <stop offset="1" stop-color="#af6485"/>
+    </linearGradient>
+    <linearGradient id="mtfilm-water" gradientUnits="userSpaceOnUse" x1="0" y1="202" x2="0" y2="360">
+      <stop stop-color="#f6a38d"/>
+      <stop offset=".12" stop-color="#ca7490"/>
+      <stop offset=".3" stop-color="#725486"/>
+      <stop offset=".5" stop-color="#393666"/>
+      <stop offset=".79" stop-color="#1e234a"/>
+      <stop offset="1" stop-color="#131a35"/>
+    </linearGradient>
+    <radialGradient id="mtfilm-shine">
+      <stop stop-color="#fff7b5"/>
+      <stop offset=".21" stop-color="#ffbe68"/>
+      <stop offset=".5" stop-color="#ff8d63" stop-opacity=".73"/>
+      <stop offset="1" stop-color="#ff9180" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mtfilm-glint" gradientUnits="userSpaceOnUse" x1="0" y1="204" x2="0" y2="277">
+      <stop stop-color="#fffbe0"/>
+      <stop offset=".32" stop-color="#ffeb9f"/>
+      <stop offset=".63" stop-color="#ffb778" stop-opacity=".87"/>
+      <stop offset="1" stop-color="#ff9c78" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="mtfilm-deep" x2="0" y2="1">
+      <stop stop-color="#131b3c" stop-opacity="0"/>
+      <stop offset=".47" stop-color="#141831" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#0e1228" stop-opacity=".8"/>
+    </linearGradient>
+    <linearGradient id="mtfilm-bank">
+      <stop stop-color="#171932"/>
+      <stop offset="1" stop-color="#292349"/>
+    </linearGradient>
+    <clipPath id="mtfilm-lake"><path d="M0 202h640v158H0Z"/></clipPath>
+    <filter id="mtfilm-paper" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".79" numOctaves="3" seed="52"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <path id="mtfilm-pine" d="M-1.4 0l.4-18-7 3 1-2-8 3 3-4-10 3 3.7-4.7-2.2.4 6-4-.9-.7 5.2-3.3-2 3 6.3-5.3-9.6 2.2 3-2.8-7 2 5.6-5.6-2.7.8 7.6-5.6-.2 2 5.2-5.6-9.7 4.6.2-1.4-5 2.2 5-6.2-2.6 1.2 5-4.3.3 1.5 4.8-5-8.5 2.4 4.8-5.2-5 1.3 10-9-7.5 2.6 3-3.7-3 .7 5.6-5.7-2 .1 5.4-5.8-7.5 3.3 3.3-4.2-1.7.5 6.5-7-5.9 1.6 4.3-5-1.5.3 4.5-7.2-3 1.2 3.3-6-.7.2L0-102l1.1 11.4 3 4.7-2.3-.8 4.5 6.5-2.4-.8 2.6 3.5-4.3-1.2 5.9 7-.8.2 3.5 3.4-6.5-1.5 3.4 4-5.3-2.6 5.1 6.8 5 3.5-3 .3 2.1 2.5-7.8-2.7 4.7 4.4.9-1.3 5.9 7.1-5.4-1.9 2.2 3-7.5-2.2 5.3 5.2-.3-1.8 8.7 7.2-6.3-1.4 2 2.4-9-3.3 6.2 6.2 1.1-2 5 6.2.9-1.1 3.5 4.2-8-2.4 2.3 2.9-9-3.5 6.8 6 1.5-1 7.9 8.9-7.7-2.4 2.7 3.6-10-3.3 2.4 3.2-8-3.1L1.4 0Z"/>
+    <path id="mtfilm-fir" d="M-.6 0v-3l-6 1 3-3-4 1 4-4-3 1 4-5-3 2 3-5-2 1 3-5-2 1 2-5-1 .3 2-9 2.3 10-1.5-1 3.2 6-2-1 3 5-2.5-.5 4 6-3-1.5 4 5-3-1 3 3-6.7-1v3Z"/>
+    <g id="mtfilm-grove">
+      <use href="#mtfilm-fir" transform="translate(0 1) scale(.6 .8)"/>
+      <use href="#mtfilm-fir" transform="translate(5 1) scale(.5 .65)"/>
+      <use href="#mtfilm-fir" transform="translate(10 0) scale(.9 .95)"/>
+      <use href="#mtfilm-fir" transform="translate(15 1) scale(.6 .72)"/>
+      <use href="#mtfilm-fir" transform="translate(20 1) scale(.6 .51)"/>
+      <use href="#mtfilm-fir" transform="translate(24 1) scale(.46 .6)"/>
+      <use href="#mtfilm-fir" transform="translate(29 0) scale(.83 .79)"/>
+      <use href="#mtfilm-fir" transform="translate(34 1) scale(.8 1.1)"/>
+      <use href="#mtfilm-fir" transform="translate(40 1) scale(.55 .83)"/>
+      <use href="#mtfilm-fir" transform="translate(46 1) scale(.82 .9)"/>
+      <use href="#mtfilm-fir" transform="translate(51 0) scale(.8 .69)"/>
+      <use href="#mtfilm-fir" transform="translate(56 1) scale(.43 .5)"/>
+      <path d="M0-8l14-3 9 5 13-5 20 5 2 10h-60Z"/>
+    </g>
+    <g id="mtfilm-spit">
+      <path d="M0 0v-53l43 6 34 12 36 9 27 3 19 6 13 1 26 6 25 1 18 6 14 1 4 2Z"/>
+      <use href="#mtfilm-grove" transform="translate(1 -39) scale(1.35 1.92)"/>
+      <use href="#mtfilm-grove" transform="translate(65 -30) scale(1.01 1.39)"/>
+      <use href="#mtfilm-grove" transform="translate(112 -19) scale(.96 .86)"/>
+      <use href="#mtfilm-grove" transform="translate(159 -11) scale(.76 .67)"/>
+      <use href="#mtfilm-grove" transform="translate(198 -7) scale(.49 .47)"/>
+    </g>
+    <g id="mtfilm-near">
+      <path d="M0 0v-44l38 9 21 10 19 4 4 3 24 1 12 6 13 2 16 2 3 4 19 2 7 1Z"/>
+      <use href="#mtfilm-grove" transform="translate(1 -28) scale(1.3 1.62)"/>
+      <use href="#mtfilm-grove" transform="translate(59 -16) scale(.73 .79)"/>
+      <use href="#mtfilm-grove" transform="translate(96 -9) scale(.52 .66)"/>
+      <use href="#mtfilm-pine" transform="translate(11 -31) scale(1.76 1.87)"/>
+      <use href="#mtfilm-pine" transform="translate(34 -28) scale(.83 1.22)"/>
+      <use href="#mtfilm-pine" transform="translate(54 -19) scale(-1.23 1.49)"/>
+      <use href="#mtfilm-pine" transform="translate(76 -14) scale(.77 .91)"/>
+      <use href="#mtfilm-pine" transform="translate(94 -10) scale(-.71 .73)"/>
+      <use href="#mtfilm-pine" transform="translate(104 -10) scale(.37 .45)"/>
+      <use href="#mtfilm-pine" transform="translate(123 -8) scale(.35 .5)"/>
+      <use href="#mtfilm-pine" transform="translate(135 -6) scale(-.24 .29)"/>
+    </g>
+    <path id="mtfilm-bird" d="M-10-4Q-3-3 0 0 3-4 9-5 3-2 .4 2L-1 1Q-4-2-10-4Z"/>
+  </defs>
+  <path fill="url(#mtfilm-sky)" d="M0 0h640v205H0z"/>
+  <ellipse fill="url(#mtfilm-afterglow)" cx="425" cy="144" rx="335" ry="162"/>
+  <g fill="url(#mtfilm-cloud)" opacity=".65">
+    <path d="M0 6q44 1 72 16 32 2 56 11l50 9-32-2q28 8 62 11l72 9-78-3-25-3-49 1 39 7Q77 59 0 50Z"/>
+    <path d="M640 16l-37 7-18-1q-29 2-46 13l-28 4-43 11-54 7 66-3 24-4 48-3-18 4 71-6 35-3Z"/>
+    <path d="M640 66q-32-1-57 9l-34 1-29 7-52 8 68-1 28-3 76 1Z"/>
+    <path d="M0 78l40 7 49 4 23 5-64-1 28 4-76-3ZM204 71l33 3 27 7 75 7-65-2-14 2-35-6-32-1 27-2Z"/>
+  </g>
+  <g fill="#ffb093" opacity=".8">
+    <path d="M0 47c44 9 97 8 173 16L49 57l-49-4Zm87 16 42 3 94 3-62 1ZM180 55l110 7-43 1ZM293 62l35 2 16 2-35-1ZM351 59l34-3 74-3-48 5-56 2Z"/>
+    <path d="M430 67l87-10 43-2-74 8Zm98 6 72-7-28 5Zm-60 19 73-7 50 1-54 2Zm-37-1 24-3 18 1ZM154 78l69 5 34 5-56-5ZM0 106l55 6 45 5-100-7Z"/>
+  </g>
+  <g fill="#ffe5a3" opacity=".7">
+    <path d="M195 94q44 2 71 8l49 2-55 1Zm81 14 40 1 15 2-36-1Zm45-14 35 2 23 3-32-1Zm35-15 38-3-19 3Zm126 24 75-8 47 1-68 2Zm-30 8 24-3 45-1-46 4ZM312 139l61-3 28 1-38 2Z"/>
+  </g>
+  <circle fill="url(#mtfilm-flare)" cx="426" cy="125" r="64"/>
+  <circle fill="url(#mtfilm-disc)" cx="426" cy="125" r="29.5"/>
+  <g fill="#ffca80" opacity=".64">
+    <path d="M353 126l23-2 36 2-28 1Zm28 11 28-1 14 1-19 1Zm57 7 43-4 28 1-42 2Zm-15 6 41-2-8 2Z"/>
+  </g>
+  <path fill="url(#mtfilm-far)" d="M0 146l168-38 53 26 30-3 11-6 14 3 13-6 9 4 10-1 11 9 6 1 15 11 9-3 8 1 14 6 7 7 17 3 9 5 13-2 11 2 14-7 15-5 12-12 8 1 8-8 6 1 19-18 5 3 12-14 5-2 4-6 13 11 6 2 11 12 5-3 11 7 12-2 34 15 22-9v72H0Z"/>
+  <path fill="#ffbb85" d="M469 141l8 1 8-8 6 1 19-18 5 3 12-14 5-2 4-6-2 10-7 4-2 9-5-2-9 12 1-7-9 7-13 7-7 7 1-5Zm-211-13 18 1 13-7 9 4 10-1 11 9 6 1 14 10-24-7-8-7-1 3-8-5-7 1 2-4-7 3Z"/>
+  <path fill="#a35681" opacity=".52" d="M640 130l-58 2-14 5-22-11-13 3-16 11-12 3-15 7 22-2-28 8-14 8-18 5-17 9-27 5 199 17 33-17Z"/>
+  <path fill="url(#mtfilm-summit)" d="M0 107l38 7 29-10 7 2 13-10 8 2 7-4 10 4 14-7 15-15 6-3 5-7 7 4 6 10 6 3 8 12 7 2 9 9 7-5 10 2 15 15 6-2 8 10 18 10 13 1 17 9 7-2 19 7 9 8 15 2 4 6 37 7 19 12 41 17H0Z"/>
+  <path fill="url(#mtfilm-ice)" d="M115 97l11-6 15-15 6-3 5-7 7 4 6 10 6 3 8 12 7 2 9 9 7-5 10 2 15 15 6-2 8 10 18 10 13 1 17 9-22-5-11 3-16-10-6-10-2 5-11-6-9-11-7-5 4 9-12-6 5 10-14-9-11-5-14-15-1-6-6-5-2-7-7 12-1-5-8 8-10 5-8 8Z"/>
+  <path fill="#704c84" d="M67 126l24-9 26-20 20-8 12-13-3 11-15 16-2 8-16 5 14-11-22 11-23 21-29 9ZM155 82l6 13-3 5 7 11-8-3 9 10 15 10-2 3-12-2-10-6-15-4 6-13 1-13Zm39 31 11 12 14 6 6 6 14 9-30-7-19-14-9-13Z"/>
+  <path fill="#e07c93" opacity=".78" d="M159 95l27 26 11 5-4 2 13 11-13-5-15-12-5-1Zm43 21 20 14 5 1 13 11-21-9Zm-72-18 13-11-12 16-16 8Zm104 35 17 12 16 3 12 5-22-3Z"/>
+  <path fill="url(#mtfilm-valley)" d="M0 92l43 24 17 5 19 13 13 3 29-9 21 5 17 9 24 4 18 10 18 2 12-2 34 9 18-1 23 4 30 11 16 1 20 7 27-2 15 1 15-4 11 1 14-5 13 1 33-12 20-12 10-2 20-10 14-2 17-11 17-3 7-9 35-17v102H0Z"/>
+  <path fill="url(#mtfilm-fog)" d="M0 152h640v53H0Z"/>
+  <path fill="url(#mtfilm-hill)" d="M0 114l47 15 25 14 21 12 26 5 29 9 16 3 32-1 20 6 18 3 25 1 26 9 36 5 20 3 37 5H0Zm640 12-21 10-45 23-29 9-39 17-33 6-15 7-38 5h220Z"/>
+  <path fill="#f6a882" opacity=".66" d="M282 202l60-2 16 1 38-4 45 1 44 4Z"/>
+  <g fill="#422f59">
+    <use href="#mtfilm-bird" transform="translate(339 105) rotate(-11) scale(.93)"/>
+    <use href="#mtfilm-bird" transform="translate(317 117) rotate(12) scale(.69)"/>
+    <use href="#mtfilm-bird" transform="translate(300 113) rotate(-7) scale(.45)"/>
+    <use href="#mtfilm-bird" transform="translate(353 116) rotate(16) scale(.43)"/>
+  </g>
+  <path fill="url(#mtfilm-water)" d="M0 202h640v158H0Z"/>
+  <g clip-path="url(#mtfilm-lake)">
+    <ellipse fill="url(#mtfilm-shine)" cx="425" cy="205" rx="120" ry="14"/>
+    <ellipse fill="url(#mtfilm-shine)" cx="425" cy="218" rx="43" ry="50"/>
+  </g>
+  <g fill="#5e497c" opacity=".68">
+    <path d="M0 202h367l-67 4 31 1-79 4 42 2-112 2 44 5L0 227Zm640 0H454l67 5-35 1 65 3-33 5 122 4Z"/>
+    <path d="M0 229l253-7 77 5-41 4 31 1-77 5 54 2-122 7L0 252Zm640-9-110 4-44 8 33 2-56 8 177 9Z"/>
+  </g>
+  <g fill="#ffc3a3">
+    <path d="M299 206l75-1 43 1-67 1Zm79 3 21-1h40l37 1Zm-117 6 83-2 19 1-49 1Zm77 3 37-1 18 1-42 1Zm107-4 51-1 21 1-39 1Zm-76 9 32-2 10 1Zm82 0 20-1h20l-26 1Z"/>
+    <path opacity=".65" d="M204 233l45-1 13 1-33 1Zm73-4 72-1 15 1-53 1Zm47 10 39-2 13 1-39 2Zm126-2 57-2-20 2Zm-192 11 28-2 34 1-37 2Zm91 4 24-2 11 1-16 1Z"/>
+  </g>
+  <path fill="url(#mtfilm-glint)" d="M365 203h127l-32 1-8 2-22 1 45 1-28 2h-50l-22-1 36-2-17-1 13-1Zm33 9 27-1 33 1-22 1 9 2-42 1 7-2-18-1Zm-13 6 43-1 32 1-19 1 17 1-51 1 12-2Zm26 5 38-1-11 2 18 1-34 1-15-1Zm-17 6 40-2 6 1 19 1-16 1-27 1Zm-4 4 21-1 10 1-17 1Zm34 0 34-1-9 2-26 1Zm-15 5 19-2 19 1-17 2Zm-15 5 20-2 16 1-9 2Zm37-2 31-1-12 2Zm-7 6 18-2 7 2-17 1Zm-22 4 23-2 13 2-28 2Zm44 3 16-1-6 2Zm-32 3 27-2-5 2-17 2Zm-32 5 26-1-12 2Zm35 3 28-3 4 2-23 2Zm-12 6 30-2 14 2-24 2Z"/>
+  <g fill="#353158">
+    <use href="#mtfilm-spit" transform="translate(0 218) scale(1.19 .91)"/>
+    <use href="#mtfilm-spit" transform="translate(640 212) scale(-.65 .63)"/>
+  </g>
+  <g fill="#3e345e" opacity=".76">
+    <use href="#mtfilm-spit" transform="translate(0 218) scale(1.19 -.51)"/>
+    <use href="#mtfilm-spit" transform="translate(640 212) scale(-.65 -.38)"/>
+  </g>
+  <path fill="#d693a2" opacity=".62" d="M193 218l98-1 23 1-76 1Zm63 4 41-1 17 1-35 1Zm216-10 57-1-16 2Zm4 8 49-2 17 1-29 1ZM80 240l179-2 19 1-51 2Zm394-12 64-1v1l-41 1Z"/>
+  <use href="#mtfilm-spit" fill="#26264c" transform="translate(0 235) scale(.9 1.16)"/>
+  <use href="#mtfilm-spit" fill="#252247" transform="translate(640 227) scale(-.57 1.08)"/>
+  <g fill="#282545" opacity=".81">
+    <use href="#mtfilm-spit" transform="translate(0 235) scale(.9 -.6)"/>
+    <use href="#mtfilm-spit" transform="translate(640 227) scale(-.57 -.51)"/>
+  </g>
+  <use href="#mtfilm-near" fill="url(#mtfilm-bank)" transform="translate(0 259)"/>
+  <use href="#mtfilm-near" fill="url(#mtfilm-bank)" transform="translate(652 245) scale(-.76 .79)"/>
+  <g fill="#171a34" opacity=".89">
+    <use href="#mtfilm-near" transform="translate(0 259) scale(1 -.88)"/>
+    <use href="#mtfilm-near" transform="translate(652 245) scale(-.76 -.55)"/>
+  </g>
+  <path fill="#9882ac" opacity=".53" d="M100 260l76-2 38 1-41 2Zm38 8 38-1 15 1-35 1Zm34-17 71-3-19 2Zm68 13 71-2 28 1-75 2Zm-22 10 32-1 26 1-38 1Zm124-7 30-2 17 1-25 2Zm111-15 61-2-20 2Zm36-8 74-1-18 2Zm28 15 40-1 8 1-22 1Zm-55 12 54-2-6 2Zm-92 10 45-1 5 1-26 1Zm-277 4 85-1-22 2Zm124 8 63-2 16 2-48 1Zm264 5 59-1 13 2-37 1ZM177 315l79-2 9 2-59 2Zm-42 18 63-2-6 2Zm241-12 58-2 12 1-33 2Z"/>
+  <path fill="url(#mtfilm-deep)" d="M0 231h640v129H0Z"/>
+  <path fill="#10152d" d="M0 274l26 6 18-1 13 3 7 5 33 4 16 7-28 4-34 1 21 7 52 6 34 14 20 1 25 11 38 5 8 13H0Zm640 15-33 2-26 12-27 3-8 5 20 3-11 5-26 2-23 13-35 9-45 6-18 11h232Z"/>
+  <path fill="#0b1024" d="M0 278l18 2 21 6 12-2 21 6-5 3 35 4-50 4-17-4 1 8 26 7 59 10 18 11-49 3 17 5 64 2 47 17H0Zm640 21-28-1-16 3-19 11 36 8-25 3-40 4-16 7 17 2-26 4-44 15-35 5h196Z"/>
+  <path filter="url(#mtfilm-paper)" opacity=".055" d="M0 0h640v360H0Z"/>
+</svg>

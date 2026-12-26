@@ -1,12 +1,15 @@
 // Local profile storage remains intact when users explicitly link an archive.
-import { connection, frozen, linked } from "./archive";
+import { commitArchive, connection, frozen, linked } from "./archive";
+import {
+  changeKnowledge, checkSharedCapacity, knowledgeView, recallPlan, retireKnowledge,
+  type KnowledgeChange, type KnowledgeState, type Layer, type MemoryNote, type RecallOptions,
+} from "./core/knowledge.mjs";
+export type { KnowledgeChange, MemoryNote, NoteMeta } from "./core/knowledge.mjs";
 // Each environment is one document: a role deletion or an import is one setItem.
 import {
-  editMemories,
   encodeMemories,
   memoryKeyId,
   parseMemories,
-  recallMemories,
   validateRoleText,
   type MemoryChange,
   type MemoryEntry,
@@ -22,18 +25,17 @@ export type Persona = {
   revision: string;
 };
 type Profile = Omit<Persona, "revision">;
-type Layer = "shared" | "project";
-export type MemoryNote = MemoryEntry & { scope: Layer };
-export type Vault = { roles: Persona[]; notes: Record<string, MemoryNote[]>; revision: string; archiveId?: string };
+type Erasure = { id: string; scope: Layer; digest: string };
+export type Vault = { roles: Persona[]; notes: Record<string, MemoryNote[]>; revision: string; archiveId?: string;
+  erasures?: Erasure[] };
 
-type Documents = Record<string, string>;
-type Stored = {
+type Stored = Omit<KnowledgeState, "roles"> & {
+  erasure?: string;
+  forgotten?: Record<string, Erasure & { place: string | null }>;
   version: 1;
   environmentId: string;
   revision: string;
   roles: Persona[];
-  shared: Documents;
-  projects: Record<string, Documents>;
 };
 
 const defaults = [
@@ -74,6 +76,10 @@ function canonicalRoot(path: string) {
 export function vaultStorageKey(scope: VaultScope) {
   required(validText(scope.environmentId), invalidScope);
   return "t3code:bot:roles:v1:" + scope.environmentId;
+}
+
+export function erasureStorageKey(scope: VaultScope) {
+  return "t3code:bot:erasure:v1:" + scope.environmentId;
 }
 
 function projectKey(scope: VaultScope) {
@@ -133,13 +139,25 @@ function readRaw(key: string) {
 }
 
 function decode(raw: string | null, scope: VaultScope): Stored {
-  if (raw === null) return fresh(scope);
+  const stamp = readRaw(erasureStorageKey(scope));
+  if (raw === null) {
+    required(stamp === null, corrupt);
+    return fresh(scope);
+  }
   try {
     const state: Stored = JSON.parse(raw);
     required(state.version === 1 && state.environmentId === scope.environmentId &&
-      Object.keys(state).every((key) => ["version", "environmentId", "revision", "roles", "shared", "projects"].includes(key)) &&
+      Object.keys(state).every((key) => ["version", "environmentId", "revision", "roles", "shared", "projects", "knowledge", "masked", "erasure", "forgotten"].includes(key)) &&
       validText(state.revision) && Array.isArray(state.roles) && state.roles.length &&
       isMap(state.shared) && isMap(state.projects), corrupt);
+    required((state.erasure ?? null) === stamp &&
+      (state.erasure === undefined ? state.forgotten === undefined :
+        validText(state.erasure) && isMap(state.forgotten) &&
+        Object.entries(state.forgotten!).every(([key, value]) => /^[a-f0-9]{64}$/u.test(value.digest) &&
+          (value.scope === "shared" ? value.place === null : value.scope === "project" && validText(value.place)) &&
+          key === JSON.stringify([value.place, value.scope, value.id, value.digest]))), corrupt);
+    required((state.knowledge === undefined || isMap(state.knowledge)) &&
+      (state.masked === undefined || (isMap(state.masked) && Object.values(state.masked).every(v => v === true))), corrupt);
     const ids = new Set<string>();
     const names = new Set<string>();
     state.roles = state.roles.map((r) => {
@@ -163,20 +181,13 @@ function decode(raw: string | null, scope: VaultScope): Stored {
   }
 }
 
-function scoped(entries: MemoryEntry[], scope: Layer): MemoryNote[] {
-  return entries.map((entry) => ({ ...entry, scope }));
-}
-
 function project(scope: VaultScope, state: Stored): Vault {
-  const local = state.projects[projectKey(scope)];
-  const notes: Vault["notes"] = Object.create(null);
-  for (const { id } of state.roles) {
-    notes[id] = [
-      ...scoped(parseMemories(local?.[id] ?? ""), "project"),
-      ...scoped(parseMemories(state.shared[id] ?? ""), "shared"),
-    ];
-  }
-  return { roles: state.roles, notes, revision: revision(scope, state) };
+  const binding = projectKey(scope);
+  const erasures = Object.values(state.forgotten ?? {}).filter(marker =>
+    marker.place === null || marker.place === binding)
+    .map(({ id, scope, digest }) => ({ id, scope, digest }));
+  return { roles: state.roles, notes: knowledgeView(state, binding), revision: revision(scope, state),
+    ...(erasures.length ? { erasures } : {}) };
 }
 
 export function loadVault(scope: VaultScope): Vault {
@@ -199,7 +210,10 @@ function update(
   const raw = readRaw(key);
   const state = decode(raw, scope);
   required(revision(scope, state) === expectedRevision, conflict);
+  const priorStamp = state.erasure;
+  const shared = JSON.stringify(state.shared);
   const changed = change(state);
+  if (shared !== JSON.stringify(state.shared)) checkSharedCapacity(state, projectKey(scope));
   if (changed) state.revision = newId();
   const next = project(scope, state);
   // The synchronous UI API uses optimistic conflict detection. A stale tab
@@ -207,12 +221,21 @@ function update(
   required(readRaw(key) === raw, conflict);
   if (!changed) return next;
   const value = JSON.stringify(state);
+  const guard = erasureStorageKey(scope);
+  const erasing = state.erasure && state.erasure !== priorStamp;
+  // Keep the erasure generation outside the restorable document. A crash
+  // between the two writes must fail closed, never load the older body.
   try {
+    if (erasing) globalThis.localStorage.setItem(guard, state.erasure!);
     globalThis.localStorage.setItem(key, value);
   } catch {
+    if (erasing && readRaw(key) === raw && readRaw(guard) === state.erasure) {
+      if (priorStamp) globalThis.localStorage.setItem(guard, priorStamp);
+      else globalThis.localStorage.removeItem(guard);
+    }
     throw new Error("未能保存角色资料，请检查本机存储空间与权限。");
   }
-  required(readRaw(key) === value, conflict);
+  required(readRaw(key) === value && readRaw(guard) === (state.erasure ?? null), conflict);
   return next;
 }
 
@@ -233,6 +256,7 @@ export function removePersona(scope: VaultScope, id: string, expectedRevision: s
   return update(scope, expectedRevision, (state) => {
     required(state.roles.some((r) => r.id === id), "未找到该角色。");
     required(state.roles.length > 1, "请至少保留一个角色。");
+    retireKnowledge(state, id);
     state.roles = state.roles.filter((role) => role.id !== id);
     delete state.shared[id];
     for (const [key, docs] of Object.entries(state.projects)) {
@@ -243,40 +267,53 @@ export function removePersona(scope: VaultScope, id: string, expectedRevision: s
   });
 }
 
-function changeNotes(
-  scope: VaultScope, id: string, layer: Layer, expectedRevision: string,
-  edit: (entries: MemoryEntry[]) => MemoryEntry[],
-) {
-  required(layer === "shared" || layer === "project", "记忆范围无效。");
-  return update(scope, expectedRevision, (state) => {
-    required(state.roles.some((r) => r.id === id), "未找到该角色。");
-    const binding = projectKey(scope);
-    const docs = layer === "shared" ? state.shared : (state.projects[binding] ?? {});
-    const before = docs[id] ?? "";
-    const after = encodeMemories(edit(parseMemories(before)));
-    if (after === before) return false;
-    if (after) docs[id] = after;
-    else delete docs[id];
-    if (layer === "project") {
-      if (Object.keys(docs).length) state.projects[binding] = docs;
-      else delete state.projects[binding];
-    }
-    return true;
-  });
-}
-
 export function editNote(
   scope: VaultScope, id: string, change: MemoryChange & { scope: Layer }, expectedRevision: string,
 ): Vault {
   const { scope: layer, ...op } = change;
-  return changeNotes(scope, id, layer, expectedRevision, (entries) => editMemories(entries, op));
+  return update(scope, expectedRevision, state => {
+    changeKnowledge(state, projectKey(scope), id, layer, op, true);
+    return true;
+  });
 }
 
-export function importNotes(
-  scope: VaultScope, id: string, text: string, layer: Layer, expectedRevision: string,
-): Vault {
-  const incoming = parseMemories(text);
-  return changeNotes(scope, id, layer, expectedRevision, (entries) => {
+async function marker(scope: VaultScope, id: string, layer: Layer, key: string) {
+  const place = layer === "shared" ? null : projectKey(scope);
+  const bytes = new TextEncoder().encode(JSON.stringify([layer, id, memoryKeyId(key)]));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  const digest = Array.from(new Uint8Array(hash), v => v.toString(16).padStart(2, "0")).join("");
+  return { key: JSON.stringify([place, layer, id, digest]), value: { place, id, scope: layer, digest } };
+}
+
+export async function saveKnowledge(
+  scope: VaultScope, id: string, change: KnowledgeChange & { scope: Layer }, expectedRevision: string,
+): Promise<Vault> {
+  const { scope: layer, ...op } = change;
+  const deleted = (op.op === "forget" || op.op === "remember") && !linked(scope) ?
+    await marker(scope, id, layer, op.key) : undefined;
+  return commitArchive(scope, expectedRevision, { kind: "knowledge", id, scope: layer, change: op },
+    () => update(scope, expectedRevision, state => {
+      changeKnowledge(state, projectKey(scope), id, layer, op);
+      if (op.op === "forget") {
+        required(deleted, conflict);
+        (state.forgotten ??= {})[deleted.key] = deleted.value;
+        state.erasure = newId();
+      } else if (op.op === "remember" && deleted && state.forgotten) delete state.forgotten[deleted.key];
+      return true;
+    }));
+}
+
+function mergeLocal(
+  scope: VaultScope, id: string, incoming: MemoryEntry[], layer: Layer, revision: string, markers?: string[],
+) {
+  required(layer === "shared" || layer === "project", "记忆范围无效。");
+  return update(scope, revision, state => {
+    required(state.roles.some(r => r.id === id), "未找到该角色。");
+    if (state.forgotten) required(markers && !markers.some(m => state.forgotten![m]),
+      "导入内容包含已遗忘的键，请删除对应项后再导入。");
+    const docs = layer === "shared" ? state.shared : (state.projects[projectKey(scope)] ??= {});
+    const before = docs[id] ?? "";
+    const entries = parseMemories(before);
     const existing = new Map(entries.map((entry) => [memoryKeyId(entry.key), entry]));
     for (const item of incoming) {
       const current = existing.get(memoryKeyId(item.key));
@@ -284,12 +321,30 @@ export function importNotes(
       else required(current.text === item.text && current.pinned === item.pinned,
         "同名记忆的内容或置顶状态有差异，请先核对。");
     }
-    return entries;
+    const after = encodeMemories(entries);
+    if (after === before) return false;
+    docs[id] = after;
+    return true;
   });
 }
 
+export function importNotes(
+  scope: VaultScope, id: string, text: string, layer: Layer, expectedRevision: string,
+): Vault {
+  return mergeLocal(scope, id, parseMemories(text), layer, expectedRevision);
+}
+
+export async function importKnowledge(
+  scope: VaultScope, id: string, text: string, layer: Layer, expectedRevision: string,
+): Promise<Vault> {
+  const entries = parseMemories(text);
+  const markers = await Promise.all(entries.map(async item => (await marker(scope, id, layer, item.key)).key));
+  return commitArchive(scope, expectedRevision, { kind: "import", id, scope: layer, markdown: text },
+    () => mergeLocal(scope, id, entries, layer, expectedRevision, markers));
+}
+
 function layerEntries(notes: MemoryNote[], layer: Layer) {
-  return notes.filter((item) => item.scope === layer).map(({ key, text, pinned }) => ({ key, text, pinned }));
+  return notes.filter((item) => item.scope === layer && !item.receivedFrom).map(({ key, text, pinned }) => ({ key, text, pinned }));
 }
 
 export function exportNotes(notes: MemoryNote[], layer: Layer) {
@@ -297,16 +352,15 @@ export function exportNotes(notes: MemoryNote[], layer: Layer) {
   return encodeMemories(layerEntries(notes, layer));
 }
 
-export function recall(notes: MemoryNote[], query: string): MemoryNote[] {
-  const local = layerEntries(notes, "project");
-  const keys = new Set(local.map((entry) => memoryKeyId(entry.key)));
-  const shared = layerEntries(notes, "shared").filter((entry) => !keys.has(memoryKeyId(entry.key)));
-  // Only the lookup uses the bounded plain-text query. The original message
-  // remains with the host and is never cached, logged or sent by this module.
-  const words = Array.from(query.slice(0, 8192).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " "))
+export function recallWords(query: string) {
+  return Array.from(query.slice(0, 8192).replace(/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu, " "))
     .slice(0, 4096).join("");
-  return recallMemories([...shared, ...local], words).map((entry) => ({
-    ...entry,
-    scope: keys.has(memoryKeyId(entry.key)) ? "project" : "shared",
-  }));
+}
+
+export function explainRecall(notes: MemoryNote[], query: string, options: RecallOptions = {}) {
+  return recallPlan(notes, recallWords(query), options);
+}
+
+export function recall(notes: MemoryNote[], query: string): MemoryNote[] {
+  return explainRecall(notes, query).hits.map(({ note }) => note);
 }

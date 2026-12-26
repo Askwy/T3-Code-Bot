@@ -14,7 +14,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { newMessageId, newThreadId } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useProject, useThreadShell } from "../state/entities";
@@ -216,23 +216,43 @@ function matchesProjection(scope: BotThreadScope, data: OrchestrationV2ThreadPro
 }
 
 const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+// Streaming snapshots share the immutable timestamps of earlier rows. Keep
+// only the formatted time, with no strong reference to a thread or its text.
+const times = new WeakMap<DateTime.Utc, string>();
+function messageTime(at: DateTime.Utc) {
+  let time = times.get(at);
+  if (time === undefined) {
+    time = clock.format(DateTime.toEpochMillis(at));
+    times.set(at, time);
+  }
+  return time;
+}
+
 export function botMessages(scope: BotThreadScope, data: OrchestrationV2ThreadProjection): BotMessage[] {
   if (!matchesProjection(scope, data)) return [];
-  const texts = new Map(data.messages.filter((m) => m.threadId === scope.threadId)
-    .map((m) => [m.id, m.text]));
+  return visibleMessages(data.thread.id, data.visibleTurnItems, data.messages);
+}
+
+function visibleMessages(threadId: string, rows: OrchestrationV2ThreadProjection["visibleTurnItems"],
+  records: OrchestrationV2ThreadProjection["messages"]): BotMessage[] {
+  let texts: Map<string, string> | undefined;
   // The visible projection already handles rollbacks. Never render hidden tool
   // output, reasoning, inherited rows or another thread's content.
   const messages: BotMessage[] = [];
-  for (const { sourceThreadId, visibility, item } of data.visibleTurnItems) {
-    if (visibility !== "local" || sourceThreadId !== scope.threadId ||
-        (item.type !== "user_message" && item.type !== "assistant_message") || item.threadId !== scope.threadId) continue;
-    const text = item.text || texts.get(item.messageId);
+  for (const { sourceThreadId, visibility, item } of rows) {
+    if (visibility !== "local" || sourceThreadId !== threadId ||
+        (item.type !== "user_message" && item.type !== "assistant_message") || item.threadId !== threadId) continue;
+    if (!item.text && !texts) {
+      texts = new Map();
+      for (const m of records) if (m.threadId === threadId) texts.set(m.id, m.text);
+    }
+    const text = item.text || texts?.get(item.messageId);
     if (!text?.trim()) continue;
     messages.push({
       id: item.messageId,
       role: item.type === "user_message" ? "user" : "assistant",
       text,
-      time: clock.format(DateTime.toEpochMillis(item.startedAt ?? item.updatedAt)),
+      time: messageTime(item.startedAt ?? item.updatedAt),
     });
   }
   return messages;
@@ -304,6 +324,11 @@ export function useBotThread(scope: BotThreadScope): BotThread {
   const detail = useEnvironmentThread(sh && validProject ? environment : null, sh && validProject ? sh.id : null);
   const raw = Option.getOrNull(detail.data);
   const data = allowed && live && validProject && sh && raw && matchesProjection(scope, raw) ? raw : null;
+  // Check ownership and permissions on every render. Only reuse the display
+  // projection after those checks, while both T3 input arrays are unchanged.
+  const rows = data?.visibleTurnItems, records = data?.messages, threadId = data?.thread.id;
+  const messages = useMemo(() => threadId && rows && records ? visibleMessages(threadId, rows, records) : [],
+    [threadId, rows, records, detail.sequence]);
   const state = sh ? flags(sh, data) : { busy: false, pending: false };
   const key = sendKey(scope);
   const [posting, setPosting] = useState<string | null>(null);
@@ -389,7 +414,7 @@ export function useBotThread(scope: BotThreadScope): BotThread {
   }
 
   return {
-    messages: data ? botMessages(scope, data) : [],
+    messages,
     confirmedMessageId: data && !error && !loading && scope.awaiting &&
       scope.awaiting === scope.binding?.latestMessageId && received(scope, data, scope.awaiting)
       ? scope.awaiting : null,

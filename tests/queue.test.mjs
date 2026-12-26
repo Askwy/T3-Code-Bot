@@ -4,6 +4,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { openStore } from '../src/store.mjs'
 import { identify } from '../src/projects.mjs'
@@ -94,11 +95,15 @@ test('多进程同时申请写入，只有一个成功，取消后依次接续',
     rmSync(temp, { recursive: true, force: true, maxRetries: 3 })
   })
   const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
-  const env = { ...process.env, DYNAMIC_DEV_HOME: temp }
+  const env = { ...process.env, DYNAMIC_DEV_HOME: temp, T3CODE_HOME: path.join(temp, 't3') }
   delete env.T3CODE_THREAD_ID
+  // Git discovery needs a subprocess, but a portable package also contains
+  // an auto-starting desktop panel. Keep that executable out of this test.
+  const flags = ['--permission', '--allow-child-process', '--allow-fs-read=' + path.dirname(cli),
+    '--allow-fs-read=' + temp, '--allow-fs-write=' + temp]
   function submit(n) {
     return new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [cli, 'start', `需求${n}`, '--actor', `owner-${n}`], {
+      const child = spawn(process.execPath, [...flags, cli, 'start', `需求${n}`, '--actor', `owner-${n}`], {
         cwd: temp, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
       })
       let output = ''
@@ -129,4 +134,50 @@ test('多进程同时申请写入，只有一个成功，取消后依次接续',
   } finally {
     db.close()
   }
+})
+
+test('新库并发切换 WAL 的瞬时占用可重试，只初始化一次且不重试实际事务或其他错误', t => {
+  const base = realpathSync.native(os.tmpdir())
+  const temp = mkdtempSync(path.join(base, 'dynamic-dev-wal-'))
+  t.after(() => {
+    assert.equal(realpathSync.native(temp), temp)
+    assert.equal(path.dirname(temp), base)
+    rmSync(temp, { recursive: true, force: true, maxRetries: 3 })
+  })
+  const exec = DatabaseSync.prototype.exec
+  let attempts = 0, transactions = 0, failAt = 'setup'
+  const busy = Object.assign(Error('busy'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })
+  const invalid = Object.assign(Error('invalid'), { code: 'ERR_SQLITE_ERROR', errcode: 26 })
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (sql.includes('journal_mode=WAL')) {
+      attempts++
+      if (failAt === 'other') throw invalid
+      if (failAt === 'persistent' || (failAt === 'setup' && attempts <= 2)) throw busy
+    }
+    if (sql === 'BEGIN IMMEDIATE') {
+      transactions++
+      if (failAt === 'transaction') throw busy
+    }
+    return exec.call(this, sql)
+  })
+  const db = openStore(temp)
+  try {
+    assert.equal(attempts, 3)
+    assert.equal(transactions, 1)
+    assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal')
+    assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1)
+    assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 10000)
+  } finally { db.close() }
+  failAt = 'transaction'
+  assert.throws(() => openStore(temp), e => e === busy)
+  assert.equal(transactions, 2)
+  failAt = 'other'
+  attempts = 0
+  assert.throws(() => openStore(temp), e => e === invalid)
+  assert.equal(attempts, 1)
+  failAt = 'persistent'
+  attempts = 0
+  assert.throws(() => openStore(temp), e => e === busy)
+  assert.ok(attempts > 1 && attempts <= 10)
+  assert.equal(transactions, 2)
 })

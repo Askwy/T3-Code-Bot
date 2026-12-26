@@ -10,7 +10,10 @@ const mock = vi.hoisted(() => ({
   start: vi.fn(), interrupt: vi.fn(), navigate: vi.fn(), projection: vi.fn(),
   get: vi.fn(), granted: true, state: "live", providers: [] as unknown[],
 }));
-vi.mock("react", () => ({ useState: () => [null, () => {}] }));
+vi.mock("react", () => ({
+  useState: () => [null, () => {}],
+  useMemo: (compute: () => unknown) => compute(),
+}));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => mock.providers }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => mock.navigate }));
 vi.mock("../threadRoutes", () => ({ buildThreadRouteParams: (ref: unknown) => ref }));
@@ -61,7 +64,8 @@ function records() {
   const shell = { ...source, source, environmentId: "local", pendingBackgroundTasks: [],
     hasPendingApprovals: false, hasPendingUserInput: false };
   const data = {
-    thread: { ...source }, messages: [], runs: [{ id:"run-1", threadId: source.id, status:"completed", ordinal:1,
+    thread: { ...source }, messages: [] as {threadId:string; id:string; text:string}[],
+    runs: [{ id:"run-1", threadId: source.id, status:"completed", ordinal:1,
       userMessageId:"user_message", providerInstanceId:"fixture" }], runtimeRequests: [],
     visibleTurnItems: [
       turn("user_message", "你好"), turn("assistant_message", "欢迎"),
@@ -190,6 +194,27 @@ test("只投影当前角色的可见消息，审批必须回 T3，不能被下�
     to: "/$environmentId/$threadId", params: { environmentId: "local", threadId: "role-thread" },
   });
   expect(mock.start).not.toHaveBeenCalled();
+});
+
+test("同一消息的正文、时间和可见性随投影更新，缺省正文只从当前对话补齐", () => {
+  const {data} = records();
+  const answer = data.visibleTurnItems[1]!;
+  const first = useBotThread(scope).messages[1]!;
+  answer.item = {...answer.item, text:"更新", updatedAt:DateTime.makeUnsafe(60_000)};
+  const changed = useBotThread(scope).messages[1]!;
+  expect(changed.text).toBe("更新");
+  expect(changed.time).not.toBe(first.time);
+  const local = {threadId:scope.threadId!, id:answer.item.messageId, text:"回退正文"};
+  data.messages = [local, {...local, threadId:"manager", text:"其他会话"}];
+  expect(useBotThread(scope).messages[1]?.text).toBe("更新");
+  answer.item = {...answer.item, text:""};
+  expect(useBotThread(scope).messages[1]?.text).toBe("回退正文");
+  data.messages = [{...local, text:"补齐更新"}];
+  expect(useBotThread(scope).messages[1]?.text).toBe("补齐更新");
+  answer.visibility = "inherited";
+  expect(useBotThread(scope).messages.map(m => m.text)).toEqual(["你好"]);
+  data.visibleTurnItems = [];
+  expect(useBotThread(scope).messages).toEqual([]);
 });
 
 test("非角色对话、其他项目、归档、工作树及更高权限会话均不可读取或误发", async () => {

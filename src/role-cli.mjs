@@ -24,6 +24,8 @@ chat 和 recall 可用 --limit 指定条数、--budget 指定字数，默认 8 �
 --root 是实际项目目录。--home 是工程外的个人数据目录，默认用主目录下的 .bot。
 --binding 选择面板统一档案，也可同时传 --environment 和 --project。省略时沿用旧 Markdown。
 修改统一档案的既有角色或记忆时必须带 --revision，先用 show 或 memories 读取版本。
+统一档案的 forget 可加 --permanent 永久清理。存在同键跨项目记忆时，先用 memories --shared 核对，
+再选 --mask-shared 继续屏蔽或 --use-shared 恢复使用。已发消息、离线备份和他人收到的摘录不变。
 --json 输出结构化结果。命令行不调用模型。项目管家继续使用原有 bot 入口。`
 
 function invalid() {
@@ -40,6 +42,7 @@ function parse(args) {
       home: { type: 'string' }, root: { type: 'string' }, json: { type: 'boolean' },
       binding: { type: 'string' }, environment: { type: 'string' }, project: { type: 'string' },
       shared: { type: 'boolean' }, pin: { type: 'boolean' }, unpin: { type: 'boolean' },
+      permanent: { type: 'boolean' }, 'mask-shared': { type: 'boolean' }, 'use-shared': { type: 'boolean' },
       limit: { type: 'string' }, budget: { type: 'string' }, revision: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     } })
@@ -52,6 +55,10 @@ function parse(args) {
   if (['remember', 'correct', 'forget', 'memories'].includes(cmd)) enabled.push('shared')
   if (['remember', 'correct'].includes(cmd)) enabled.push('pin')
   if (cmd === 'correct') enabled.push('unpin')
+  if (cmd === 'forget' && (opts.binding || opts.environment || opts.project)) {
+    enabled.push('permanent', 'mask-shared', 'use-shared')
+    if (opts['mask-shared'] && opts['use-shared']) invalid()
+  }
   if (['edit', 'remember', 'correct', 'forget'].includes(cmd)) enabled.push('revision')
   if (['chat', 'recall'].includes(cmd)) enabled.push('limit', 'budget')
   if (!Object.hasOwn(arity, cmd) || (words.length !== arity[cmd] && !(cmd === 'chat' && words.length === 1)) ||
@@ -67,6 +74,8 @@ function parse(args) {
   }
   if (second !== undefined) request.text = second
   if (opts.shared) request.shared = true
+  if (opts.permanent) request.permanent = true
+  if (opts['mask-shared'] || opts['use-shared']) request.maskShared = !!opts['mask-shared']
   if (opts.pin || opts.unpin) request.pinned = !!opts.pin
   if (opts.revision !== undefined) request.expectedRevision = opts.revision
   for (const key of ['limit', 'budget']) {
@@ -94,7 +103,14 @@ function format(data) {
     }
   }
   if (Object.hasOwn(updates, data.op)) lines.push(data.written ? updates[data.op] : '记录已一致，没有改写。')
-  if (data.op === 'role.forget' && data.scope === 'project') {
+  if (data.explanations) for (const hit of data.explanations) {
+    lines.push([hit.key, hit.reason, hit.source, hit.version, hit.from, '接收人 ' + hit.recipient].filter(Boolean).join(' · '))
+  }
+  if (data.omitted) lines.push('超出预算，省略 ' + data.omitted + ' 条完整记录。')
+  if (data.conflicts?.length) lines.push('同名项目规则有分歧，已排除。请在面板选择或更正。' + data.conflicts.join('、'))
+  if (data.permanent) lines.push('永久遗忘不清除已发送的历史、离线备份或他人收到的摘录。')
+  if (data.maskShared) lines.push('本项目将继续屏蔽同键跨项目记忆。')
+  else if (data.op === 'role.forget' && data.scope === 'project') {
     lines.push('仅移除本项目记录。同键的共享记忆若存在，仍会用于此角色。')
   }
   if (data.revision) lines.push('版本  ' + data.revision)

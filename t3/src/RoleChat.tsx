@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, BookmarkPlus, Brain, Check, ChevronDown, Clipboard, Columns2, CornerUpRight, Ellipsis, Forward,
   ExternalLink, History, LoaderCircle, MessageSquarePlus, Minus, PencilLine, Quote, Search,
   ShieldCheck, Square, X } from "lucide-react";
@@ -6,13 +6,14 @@ import { EnvironmentId } from "@t3tools/contracts";
 import ChatMarkdown from "../components/ChatMarkdown";
 import { Avatar } from "./Avatar";
 import type { BotPlace } from "./entry";
-import { useBotThread, type BotHost, type BotModel } from "./host";
+import { useBotThread, type BotHost, type BotMessage, type BotModel } from "./host";
 import { confirmSend, editRoom, getSession, makeTurn, newRoom, readBook, reserveSend, roomKey, setSession,
   userPart, writeBook, type Book, type Room } from "./rooms";
 import { verifyArchive } from "./archive";
 import { loadDefaults, ModelDefaults, resolveDefault, startsWithMemory, useModelDefaults } from "./modelDefaults";
 import { checkDraft, composeSummary, deliveredCopy, readDraft, summaryFields, writeDraft } from "./recovery";
-import { loadVault, recall, type MemoryNote, type Persona } from "./storage";
+import { loadVault, type MemoryNote, type Persona } from "./storage";
+import { RecallDetails, useRecall, type OneTurnTargets } from "./Recall";
 import { HandoffDialog, type HandoffProps } from "./HandoffDialog";
 import { handoffEvent, handoffLabels, selectedExcerpt, type HandoffEvent } from "./handoff";
 
@@ -26,14 +27,24 @@ type Props = HandoffProps & {
   onFocus: () => void;
   quote: () => string;
   onChoose: () => void;
-  onMemory: (text?: string) => void;
+  onMemory: (text?: string, source?: string) => void;
+  targets?: OneTurnTargets;
   onNative: () => void;
   onSplit?: (() => void) | undefined;
   onFloat?: (() => void) | undefined;
 };
 const reason = (e: unknown) => e instanceof Error && /[\u4e00-\u9fa5]/u.test(e.message)
   ? e.message : "未能核实操作结果。请检查 T3 原生对话，勿重复发送。";
-const countTime = (time: number) => time ? new Date(time).toLocaleDateString("zh-CN",{month:"short",day:"numeric"}) : "草稿";
+// Share the formatter across one list, but pick up a changed system time zone
+// when the menu opens again.
+const roomDate = () => {
+  const format = new Intl.DateTimeFormat("zh-CN", {month:"short",day:"numeric"});
+  return (time: number) => {
+    if (!time) return "草稿";
+    const date = new Date(time);
+    return Number.isNaN(date.getTime()) ? date.toString() : format.format(date);
+  };
+};
 const highlights: Record<string,string[]> = {
   bot:["梳理当前项目的任务","检查上线前的风险"],
   lan:["给出两种界面思路","梳理核心交互"],
@@ -53,8 +64,12 @@ export function Tool({ title, action, children, test, active = false, disabled =
 
 function chooseInitial(key: string, place: BotPlace, roleId: string, host: BotHost) {
   const book = readBook(key);
+  let initialMemory: boolean | undefined;
   for (const room of book.rooms) {
-    if (!room.thread && !room.model) room.memory = startsWithMemory(place,roleId,host,room.memory);
+    if (!room.thread && !room.model && room.memory) {
+      initialMemory ??= startsWithMemory(place,roleId,host,true);
+      room.memory = initialMemory;
+    }
   }
   const selected = getSession(key + ":current");
   return { book, current: book.rooms.find(r => r.id === selected)?.id ?? book.rooms[0]!.id };
@@ -69,6 +84,7 @@ function RoleWindow(p: Props) {
   const [state, set] = useState(() => chooseInitial(key, p.place, p.person.id, p.host));
   const [problem, report] = useState("");
   const [history, show] = useState(false);
+  const countTime = history ? roomDate() : null;
   const { book, current } = state;
   const room = book.rooms.find(r => r.id === current) ?? book.rooms[0]!;
   function open(value: Book, id: string) {
@@ -124,7 +140,7 @@ function RoleWindow(p: Props) {
       {p.onSplit && <Tool title="与另一个角色并排" action={p.onSplit}><Columns2 size={16}/></Tool>}
       {p.onFloat && <Tool title="悬浮到主对话上方" action={p.onFloat}><ExternalLink size={16}/></Tool>}
     </header>
-    {history && <div className="t3b-overlay" onKeyDown={event=>{if(event.key==="Escape"){event.stopPropagation();show(false)}}}>
+    {countTime && <div className="t3b-overlay" onKeyDown={event=>{if(event.key==="Escape"){event.stopPropagation();show(false)}}}>
       <button className="t3b-dismiss" aria-label="关闭会话列表" onClick={()=>show(false)}/>
       <div className="t3b-menu t3b-history">
         <div className="t3b-mini">{p.person.name}的对话 · {book.rooms.length}</div>
@@ -143,8 +159,85 @@ function RoleWindow(p: Props) {
 
 type RoomProps = Props & { room:Room; book:Book; base:string; save:(room:Room)=>void;
   add:(model:BotModel|null,summary?:string)=>void; reload:()=>void };
-const truncate = (text:string, limit:number) => Array.from(text).slice(0,limit).join("");
+function truncate(text:string, limit:number) {
+  if (text.length <= limit) return text;
+  let end = 0;
+  for (const char of text) {
+    end += char.length;
+    if (--limit === 0) break;
+  }
+  return text.slice(0,end);
+}
 const formatRef = (model: BotModel) => model.instanceId + " · " + model.model;
+
+type Transfer = {message:string;reply:string;excerpt:string;initial:"menu"|"transfer"};
+type MessageView = {
+  name: string; avatar: string; root: string; environmentId: string;
+  onMemory: Props["onMemory"];
+  openTransfer: (value: Transfer) => void;
+  copyId: (id: string) => void;
+  setOperation: (value: string) => void;
+};
+
+// Typing leaves the list untouched. A new T3 snapshot can replace every row
+// object, so pass each row its display values and stable event handlers.
+const MessageList = memo(function MessageList({messages,busy,copied,...view}: MessageView & {
+  messages: BotMessage[]; busy: boolean; copied: string;
+}) {
+  return messages.map((m,index) => <MessageRow key={m.id} {...m} {...view}
+    streaming={busy && index===messages.length-1} copied={m.id===copied}/>);
+});
+
+const MessageRow = memo(function MessageRow({id,role,text,time,name,avatar,root,environmentId,
+  streaming,copied,onMemory,openTransfer,copyId,setOperation}: MessageView & BotMessage & {
+  streaming: boolean; copied: boolean;
+}) {
+  const message = role === "user" ? userPart(text) : text;
+  function candidate(button: HTMLButtonElement) {
+    const body = button.closest(".t3b-message,.t3b-me")?.querySelector(".t3h-bodytext,.t3b-usertext") ?? null;
+    const selected = window.getSelection();
+    const excerpt = selectedExcerpt(body, selected);
+    if (selected && !selected.isCollapsed && !excerpt) {
+      setOperation("请在这条消息内选择要摘录的文字。");
+      return;
+    }
+    const value = excerpt || message;
+    const snippet = truncate(value,1000);
+    const source = (role === "user" ? "我的消息 · "+name : name+"的回复") + (time?" · "+time:"");
+    onMemory(snippet, source + (snippet.length<value.length ? " · 已截至前 1000 字" : ""));
+  }
+  function share(button:HTMLButtonElement,initial:Transfer["initial"]) {
+    const content=button.closest(".t3b-message")?.querySelector(".t3h-bodytext")??null;
+    openTransfer({message:id,reply:text,initial,excerpt:selectedExcerpt(content,window.getSelection())});
+  }
+  if (role==="user") return <div className="t3b-me"><span className="t3b-usertext">{message}</span>
+    <button type="button" className="t3b-tool" aria-label="从我的消息摘录记忆" title="从我的消息摘录记忆"
+      onMouseDown={e=>e.preventDefault()} onClick={e=>candidate(e.currentTarget)}><BookmarkPlus size={14}/></button>
+  </div>;
+  return <article className="t3b-reply">
+    <Avatar avatar={avatar} size={29}/>
+    <div className="t3b-message">
+      <div className="t3b-who"><b>{name}</b><small>{time}</small></div>
+      <div className="t3h-bodytext"><ChatMarkdown text={text} cwd={root} environmentId={EnvironmentId.make(environmentId)}
+        parseRawHtml={false} previewMarkdownFences={false} renderInsights={false}
+        isStreaming={streaming} streamingId={id} className="t3b-markdown"/></div>
+      <div className="t3b-actions">
+        <button type="button" className="t3h-open" aria-label="转交给角色" title="转交给角色"
+          disabled={streaming} onMouseDown={e=>e.preventDefault()}
+          onClick={e=>share(e.currentTarget,"transfer")}><Forward size={14}/>转交</button>
+        <button type="button" className="t3b-tool" aria-label="更多交接操作" title="邀请审查、汇报、创建任务或分享至会议室"
+          disabled={streaming} onMouseDown={e=>e.preventDefault()}
+          onClick={e=>share(e.currentTarget,"menu")}><Ellipsis size={16}/></button>
+        <button type="button" className="t3b-tool" aria-label="摘录为记忆" title="摘录为记忆"
+          disabled={streaming} onMouseDown={e=>e.preventDefault()}
+          onClick={e=>candidate(e.currentTarget)}><BookmarkPlus size={14}/></button>
+        <Tool title="复制回复" action={()=>{void navigator.clipboard.writeText(text).then(()=>copyId(id)).catch(()=>setOperation("复制未完成，请选中文字复制。"))}}>
+          {copied?<Check size={14}/>:<Clipboard size={14}/>}
+        </Tool>
+      </div>
+    </div>
+  </article>;
+});
 
 function RoomChat(p:RoomProps) {
   const {place,person,host,room,notes,base} = p;
@@ -170,7 +263,7 @@ function RoomChat(p:RoomProps) {
     return ()=>window.removeEventListener(handoffEvent,restore);
   },[base,draftKey,draftError,room.id,room.thread,room.handoff]);
   const [excerpt,setExcerpt]=useState("");
-  const [transfer,openTransfer]=useState<{message:string;reply:string;excerpt:string;initial:"menu"|"transfer"}|null>(null);
+  const [transfer,openTransfer]=useState<Transfer|null>(null);
   const [modelSearch,search]=useState("");
   const [pop,toggle]=useState<"model"|"details"|"rename"|"handoff"|null>(null);
   const [cross,setCross]=useState<BotModel|null>(null);
@@ -190,10 +283,16 @@ function RoomChat(p:RoomProps) {
   const modelName=chosen?.label ?? (planned ? "原模型不可用" : "选择模型");
   const incoming=room.handoff && !room.thread ? room.handoff : null;
   const duplicateHandoff=deliveredCopy(room,draftState);
-  const recalled = room.memory && !incoming && !duplicateHandoff ? recall(notes,draft) : [];
+  const recallLocked=!!room.pendingSend || sending;
+  const recall = useRecall({
+    id:person.id, room:room.id, thread:room.thread, revision:p.revision, instance:model?.instanceId,
+    notes, query:draft, enabled:room.memory && !incoming && !duplicateHandoff,
+    pending:recallLocked, sending:started, targets:p.targets,
+  });
+  const {hits,conflicts,omitted}=recall.plan;
   const sender=room.handoff?p.roles.find(role=>role.id===room.handoff?.from):null;
   const canSend=!!(host.ready && model && !chosen?.disabled && !session.busy && !room.pendingSend &&
-    !incoming?.strict && !duplicateHandoff && !preference.error && !draftError &&
+    !incoming?.strict && !duplicateHandoff && !conflicts.length && !preference.error && !draftError &&
     !session.loading && !sending && !session.pending && !session.error && !cross);
   const native=()=>{session.openNative();p.onNative()};
   const amend=(text:string,persist=draftState.saved!==null)=>{
@@ -251,12 +350,18 @@ function RoomChat(p:RoomProps) {
         preference.verify();
         checkDraft(draftKey,draftState);
         if (deliveredCopy(room,draftState)) throw Error("这份交接已经发送，请勿重复提交。");
-        if(readBook(base).rev!==p.book.rev || loadVault(place).revision!==p.revision) {
+        const latest = loadVault(place);
+        if(readBook(base).rev!==p.book.rev || latest.revision!==p.revision) {
           throw new Error("角色记忆或会话已由其他窗口更新，请重新载入后核对。");
         }
+        const recalled = recall.verify(latest.notes[person.id] ?? []);
         await session.send({text:incoming?question:makeTurn(person,recalled,question),title:name+" · "+(room.label==="新对话"?"对话 1":room.label),
           modelSelection:model,onReserve:(thread,messageId,instanceId)=>{
+            recall.assertCurrent();
             p.save(reserveSend(base,room,thread,messageId,instanceId));
+            // Even if the acknowledgement is lost, this one-shot context
+            // belongs only to the reserved message and cannot be re-sent.
+            recall.consume();
           }});
         sent=true;
       };
@@ -290,10 +395,6 @@ function RoomChat(p:RoomProps) {
     setExcerpt(local ? truncate(selected.toString().trim(),1500) : "");
     toggle("handoff");
   }
-  function share(button:HTMLButtonElement,message:string,reply:string,initial:"transfer"|"menu"){
-    const content=button.closest(".t3b-message")?.querySelector(".t3h-bodytext")??null;
-    openTransfer({message,reply,initial,excerpt:selectedExcerpt(content,window.getSelection())});
-  }
   const providerChanged=room.thread && session.currentModel && planned &&
     session.currentModel.instanceId !== planned.instanceId;
   const problem=operation || host.error || (!sending && session.error) || preference.error || chosen?.disabled ||
@@ -323,29 +424,9 @@ function RoomChat(p:RoomProps) {
       </div>:null}
       {room.thread && !session.messages.length && !session.error && !session.busy &&
         <div className="t3b-loading">{session.loading?"正在同步会话…":"本对话还没有可显示的消息。"}</div>}
-      {session.messages.map(m=>m.role==="user"?
-        <div className="t3b-me" key={m.id}>{userPart(m.text)}</div>:
-        <article className="t3b-reply" key={m.id}>
-          <Avatar avatar={person.avatar} size={29}/>
-          <div className="t3b-message">
-            <div className="t3b-who"><b>{name}</b><small>{m.time}</small></div>
-            <div className="t3h-bodytext"><ChatMarkdown text={m.text} cwd={place.root} environmentId={EnvironmentId.make(place.environmentId)}
-              parseRawHtml={false} previewMarkdownFences={false} renderInsights={false}
-              isStreaming={m===last&&session.busy} streamingId={m.id} className="t3b-markdown"/></div>
-            <div className="t3b-actions">
-              <button type="button" className="t3h-open" aria-label="转交给角色" title="转交给角色"
-                disabled={m===last&&session.busy} onMouseDown={e=>e.preventDefault()}
-                onClick={e=>share(e.currentTarget,m.id,m.text,"transfer")}><Forward size={14}/>转交</button>
-              <button type="button" className="t3b-tool" aria-label="更多交接操作" title="邀请审查、汇报、创建任务或分享至会议室"
-                disabled={m===last&&session.busy} onMouseDown={e=>e.preventDefault()}
-                onClick={e=>share(e.currentTarget,m.id,m.text,"menu")}><Ellipsis size={16}/></button>
-              <Tool title="摘录为记忆" action={()=>p.onMemory(truncate(m.text,1000))}><BookmarkPlus size={14}/></Tool>
-              <Tool title="复制回复" action={()=>{void navigator.clipboard.writeText(m.text).then(()=>copyId(m.id)).catch(()=>setOperation("复制未完成，请选中文字复制。"))}}>
-                {copied===m.id?<Check size={14}/>:<Clipboard size={14}/>}
-              </Tool>
-            </div>
-          </div>
-        </article>)}
+      <MessageList messages={session.messages} busy={session.busy} copied={copied} name={name} avatar={person.avatar}
+        root={place.root} environmentId={place.environmentId} onMemory={p.onMemory}
+        openTransfer={openTransfer} copyId={copyId} setOperation={setOperation}/>
       {(sending || session.busy) && <div className="t3b-running" role="status"><LoaderCircle size={14} className="t3b-spin"/>{sending?"正在发送…":name+" 正在处理"}</div>}
     </div>
     {transfer && room.thread && !session.error && session.messages.some(m=>m.id===transfer.message&&
@@ -392,9 +473,12 @@ function RoomChat(p:RoomProps) {
         <div className="t3b-mini">这次发送给 {chosen?.provider??"所选服务商"} 的资料</div>
         <div className="t3b-mini">{preference.summary}</div>
         {!incoming&&!duplicateHandoff&&<p>{person.soul}</p>}
-        {recalled.map(n=><p key={n.scope+n.key}><b>{n.key}</b> · {n.text}</p>)}
+        {room.memory&&!incoming&&!duplicateHandoff&&<RecallDetails plan={recall.plan} project={place.project}
+          recipient={name} roles={p.roles} choose={recall.resolve} locked={recallLocked}
+          reset={recall.hasChoices ? recall.reset : undefined} removeOnce={recall.once ? recall.removeOnce : undefined}/>}
         <div className="t3b-mini">{duplicateHandoff?"原交接草稿已锁定，不会作为追问发送。":incoming?"交接首条只发送输入框中的正文，不附加人设或记忆。":"人设随本次消息发送。T3 会保留会话历史，关闭记忆不会清除旧消息。"}</div>
-        <button className="t3b-option" disabled={!!incoming} onClick={()=>update({...room,memory:!room.memory})}>
+        <button className="t3b-option" disabled={!!incoming||recallLocked}
+          onClick={()=>{if(!started.current)update({...room,memory:!room.memory})}}>
           <Brain size={15}/>{room.memory?"本对话停用记忆":"本对话启用记忆"}
         </button></div>:
       <div className="t3b-menu t3b-picker">
@@ -412,6 +496,15 @@ function RoomChat(p:RoomProps) {
       </div>}
     </div>}
     <div className="t3b-compose">
+      {(conflicts.length>0 || (draft.trim() && (hits.length>0 || omitted>0)) || recall.once) &&
+        <div className="t3b-recall-line">
+          <button type="button" disabled={sending} onClick={()=>toggle("details")} aria-label="核对本次召回">
+            {conflicts.length ? "有 "+conflicts.length+" 个同名规则待选择" :
+              (recall.once?"含一条临时资料 · ":"")+"将附带 "+hits.length+" 条记忆"+(omitted?" · 省略 "+omitted+" 条":"")}
+            {" · 核对来源与范围"}
+          </button>
+          {recall.once&&<Tool title="移除临时资料" action={recall.removeOnce} disabled={recallLocked}><X size={13}/></Tool>}
+        </div>}
       {duplicateHandoff&&!room.pendingSend&&<div className="t3b-alert" role="alert">
         <span>这份交接已经发送。本窗口草稿已保留并锁定发送。请先核对原消息，复制要保留的修改后点“清空”，再填写新追问。</span>
       </div>}
@@ -455,7 +548,7 @@ function RoomChat(p:RoomProps) {
           </button>
           <div className="t3b-flex"/>
           <Tool title="检查人设与本次记忆" action={()=>toggle("details")} active={room.memory}>
-            <Brain size={15}/>{room.memory?recalled.length:<Minus size={10}/>}
+            <Brain size={15}/>{room.memory?hits.length:<Minus size={10}/>}
           </Tool>
           {session.busy&&!sending ?
             <button type="button" className="t3b-stop" disabled={waiting} title="停止当前回合" aria-label="停止当前回合"

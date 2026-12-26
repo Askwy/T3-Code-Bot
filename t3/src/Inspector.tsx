@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Brain, Check, Download, FileUp, Folder, Layers, Pencil, Pin, Plus, Trash2, X } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { commitArchive, linked, refreshArchive } from "./archive";
 import { memoryKeyId, parseMemories, validateRoleText } from "./core/role-memory.mjs";
+import { KnowledgeEditor, NoteInfo, expired, type Candidate } from "./KnowledgeEditor";
 import {
-  editNote, exportNotes, importNotes, removePersona, savePersona,
+  exportNotes, importKnowledge, removePersona, saveKnowledge, savePersona,
   loadVault, type MemoryNote, type Persona, type Vault, type VaultScope,
 } from "./storage";
 import "./inspector.css";
@@ -20,14 +21,16 @@ type InspectorProps = SharedProps & {
   project: string;
   onEdit: () => void;
   seed?: string;
+  seedSource?: string;
+  bindOnce?: () => (note: MemoryNote) => void;
   onSeedConsumed: () => void;
 };
 type EditorProps = SharedProps & { role: Persona | null };
 type Layer = MemoryNote["scope"];
 type Editor =
-  | { kind: "add" | "edit"; note: MemoryNote; revision: string }
-  | { kind: "delete"; note: MemoryNote; revision: string }
-  | { kind: "import"; raw: string; titles: string[]; layer: Layer; revision: string };
+  | { kind: "candidate"; draft: Candidate; sequence: number; accept?: (note: MemoryNote) => void }
+  | { kind: "delete"; note: MemoryNote; revision: string; maskShared: boolean }
+  | { kind: "import"; raw: string; titles: string[]; layer: Layer; revision: string; confirmed: boolean };
 const layerLabels = { project: "本项目", shared: "跨项目" };
 const avatars = [
   ["bot", "机器人"], ["lan", "紫色短发"], ["ze", "绿色卫衣"],
@@ -105,76 +108,103 @@ function ImportFile({ kind, onText, onError }: {
   );
 }
 
-function draft(text = ""): MemoryNote {
-  return { key: "", text, pinned: false, scope: "project" };
+// A drawer can stay open past a grant's deadline. Refresh the visible list
+// at the next expiry even if the archive revision itself hasn't changed.
+function useExpiryClock(entries: MemoryNote[]) {
+  const [at, tick] = useState(() => Date.now());
+  useEffect(() => {
+    const next = Math.min(...entries.map(n => Date.parse(n.meta?.expiresAt ?? "")).filter(t => t > at));
+    if (!Number.isFinite(next)) return;
+    const timer = window.setTimeout(() => tick(Date.now()), Math.max(1, Math.min(2147483647, next - Date.now())));
+    return () => window.clearTimeout(timer);
+  }, [entries, at]);
+  return at;
 }
 
-function Panel({ scope, role, vault, onVault, project, onClose, onEdit, seed, onSeedConsumed }: InspectorProps) {
+function Panel({ scope, role, vault, onVault, project, onClose, onEdit, seed, seedSource,
+  onSeedConsumed, bindOnce }: InspectorProps) {
   const [layer, setLayer] = useState<Layer>("project");
   const [editor, setEditor] = useState<Editor | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const [writing, setWriting] = useState(false);
+  const busy = useRef(false);
+  const sequence = useRef(0);
   const actionArea = useRef<HTMLDivElement>(null);
-  const notes = vault.notes[role.id] ?? [];
-  const shown = notes.filter(note => note.scope === layer).reverse()
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  const otherKeys = new Set(notes.filter(n => n.scope !== layer).map(n => memoryKeyId(n.key)));
+  const entries = vault.notes[role.id] ?? [];
+  const at = useExpiryClock(entries);
+  const notes = useMemo(() => entries.filter(note => !note.receivedFrom || !expired(note, at)), [entries, at]);
+  const shown = useMemo(() => notes.filter(note => note.scope === layer).reverse()
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned)), [notes, layer]);
+  const owned = useMemo(() => notes.filter(note => !note.receivedFrom), [notes]);
+  const projectKeys = useMemo(() => new Set(notes.filter(n => n.scope === "project" && !expired(n, at))
+    .map(n => memoryKeyId(n.key))), [notes, at]);
+  const original = editor?.kind === "candidate" ? editor.draft.original :
+    editor?.kind === "delete" ? editor.note : undefined;
+  const removed = original && !owned.some(n => n.scope === original.scope && memoryKeyId(n.key) === memoryKeyId(original.key));
+  const fallback = editor?.kind === "delete" && editor.note.scope === "project" ?
+    owned.find(n => n.scope === "shared" && memoryKeyId(n.key) === memoryKeyId(editor.note.key)) : undefined;
+  const grants = editor?.kind === "delete" && editor.note.scope === "project" ?
+    notes.filter(n => n.receivedFrom && memoryKeyId(n.key) === memoryKeyId(editor.note.key)) : [];
 
   function edit(next: Editor | null) {
     setEditor(next);
     setError("");
     setStatus("");
   }
-
+  function propose(draft: Candidate) {
+    // A pinned drawer can predate a role or room change. Resolve the
+    // one-turn destination for each new candidate, never for the drawer.
+    const accept = bindOnce?.();
+    edit({ kind: "candidate", draft, sequence: ++sequence.current, ...(accept && { accept }) });
+  }
   useEffect(() => {
-    if (!seed) return;
-    // A pinned reply never inherits the previously selected sharing scope.
+    if (!seed || writing) return;
+    // A selected message never inherits the sharing scope of an earlier edit.
     setLayer("project");
-    edit({ kind: "add", note: draft(seed), revision: vault.revision });
+    propose({ scope: "project", seed, revision: vault.revision, ...(seedSource && { seedSource }) });
     onSeedConsumed();
-  }, [seed, onSeedConsumed, vault.revision]);
+  }, [seed, seedSource, onSeedConsumed, vault.revision, writing]);
 
-  const editing = editor?.kind;
   useEffect(() => {
-    if (editing) actionArea.current?.scrollIntoView({ block: "nearest" });
-  }, [editing, seed]);
+    if (removed) {
+      edit(null);
+      setStatus("原记录已移除，已清除旧草稿。");
+    }
+  }, [removed]);
+  const editing = editor?.kind === "candidate" ? editor.sequence : editor?.kind;
+  useEffect(() => {
+    if (editing || status) actionArea.current?.scrollIntoView({ block: "start" });
+  }, [editing, status]);
 
-  const [writing, setWriting] = useState(false);
-  const [original,setOriginal]=useState<MemoryNote>();
-  // The key being typed can still be incomplete or invalid. Validate on save.
-  const latest=editor && editor.kind!=="import" && editor.note.key.trim() ?
-    notes.find(item=>item.scope===editor.note.scope&&memoryKeyId(item.key)===
-      editor.note.key.normalize("NFKC").toLowerCase().replace(/\s+/gu," ").trim()):undefined;
-  const conflict=editor && editor.revision!==vault.revision;
-  async function mutate(fn: () => Promise<Vault>, detail: string) {
-    if (writing) return;
+  async function mutate(fn: () => Promise<Vault>, detail: string, nextLayer = layer) {
+    if (busy.current) return;
+    busy.current = true;
     setWriting(true);
+    setError("");
     try {
       const next = await fn();
       onVault(next);
+      setLayer(nextLayer);
       edit(null);
       setStatus(detail);
     } catch (cause) { setError(failure(cause)); }
-    finally { setWriting(false); }
+    finally { busy.current = false; setWriting(false); }
   }
-  function changeNote(note: MemoryNote, op: "remember"|"correct"|"forget", revision: string) {
-    const {scope: layer,key,text,pinned}=note;
-    const change = op === "forget" ? {op,key} : {op,key,text,pinned};
-    return commitArchive(scope,revision,{kind:"note",id:role.id,scope:layer,change},
-      ()=>editNote(scope,role.id,{...change,scope:layer},revision));
-  }
-  function save() {
-    if (!editor || conflict || writing) return;
+  const conflict = editor && editor.kind !== "candidate" && editor.revision !== vault.revision;
+  function apply() {
+    if (!editor || editor.kind === "candidate" || conflict || removed) return;
     const { revision } = editor;
     if (editor.kind === "import") {
-      void mutate(() => commitArchive(scope,revision,{kind:"import",id:role.id,scope:editor.layer,markdown:editor.raw},
-        ()=>importNotes(scope, role.id, editor.raw, editor.layer, revision)), "已合并，重复条目未复制。");
-    } else if (editor.kind === "delete") {
-      void mutate(() => changeNote(editor.note,"forget",revision), "已忘记指定记忆。");
+      if (editor.layer === "shared" && !editor.confirmed) return;
+      void mutate(() => importKnowledge(scope, role.id, editor.raw, editor.layer, revision),
+        "已合并，重复条目未复制。");
     } else {
-      const { note } = editor;
-      void mutate(() => changeNote(note, editor.kind === "add" ? "remember" : "correct",revision),
-        "已保存到" + layerLabels[note.scope] + "记忆。");
+      const { key, scope: target } = editor.note;
+      const maskShared = editor.maskShared || !!fallback?.masked;
+      void mutate(() => saveKnowledge(scope, role.id, { op: "forget", key, scope: target,
+        ...(fallback && { maskShared }) }, revision),
+        maskShared ? "已永久遗忘，跨项目项在这里继续屏蔽。" : "已永久遗忘指定记忆。");
     }
   }
   return (
@@ -195,137 +225,128 @@ function Panel({ scope, role, vault, onVault, project, onClose, onEdit, seed, on
           <Brain /><strong className="t3bi-grow">角色记忆</strong><span>{notes.length}</span>
           {!editor && <Tool title="添加记忆" onClick={() => {
             setLayer("project");
-            edit({ kind: "add", note: draft(), revision: vault.revision });
+            propose({ scope: "project", revision: vault.revision });
           }}><Plus /></Tool>}
         </div>
-        {!!editor && editor.kind === "add" && <p className="t3bi-hint">选择这条记忆的使用范围。</p>}
-        <div className="t3bi-tabs" role="group" aria-label="记忆范围">
-          {(["project", "shared"] as const).map(scopeId => (
-            <button
-              type="button" key={scopeId}
-              disabled={!!editor && editor.kind !== "add"}
-              aria-pressed={layer === scopeId}
-              onClick={() => {
-                setLayer(scopeId);
-                if (editor?.kind === "add") edit({ ...editor, note: { ...editor.note, scope: scopeId } });
-                else edit(null);
-              }}
-            >
-              {scopeId === "shared" ? <Layers /> : <Folder />}
-              {layerLabels[scopeId]} {notes.filter(n => n.scope === scopeId).length}
-            </button>
-          ))}
-        </div>
-        <p className="t3bi-hint">
-          {layer === "project" ? `仅在「` + project + "」内使用。" : "同一角色在此环境的所有项目中可用。本项目同名记忆优先。"}
-        </p>
+        {editor?.kind !== "candidate" && <>
+          <div className="t3bi-tabs" role="group" aria-label="记忆范围">
+            {(["project", "shared"] as const).map(scopeId => (
+              <button type="button" key={scopeId} disabled={!!editor} aria-pressed={layer === scopeId}
+                onClick={() => { setLayer(scopeId); edit(null); }}>
+                {scopeId === "shared" ? <Layers /> : <Folder />}
+                {layerLabels[scopeId]} {notes.filter(n => n.scope === scopeId).length}
+              </button>
+            ))}
+          </div>
+          <p className="t3bi-hint">{layer === "project" ? "仅在「" + project + "」内使用。授权记录标明来源角色。" :
+            "仅供" + role.name + "在此环境的所有项目使用。本项目同名记忆优先。"}</p>
+        </>}
         <div ref={actionArea}>
-          {editor && (
-            <form className="t3bi-note t3bi-edit" onSubmit={event => { event.preventDefault(); save(); }}>
-              {conflict&&<div className="t3bi-notice" role="status">
-                <strong>资料已更新，下面的草稿已保留。</strong>
-                {editor.kind==="edit"&&<><p>原值 · {original?.text}</p>
-                  <p>最新 · {latest?.text??"已移除，不能用旧草稿恢复"}</p></>}
-                {editor.kind==="edit"&&latest&&<button type="button" className="t3bi-btn"
-                  onClick={()=>{setOriginal(latest);edit({...editor,revision:vault.revision})}}>核对后保留我的草稿</button>}
-                {editor.kind==="add"&&!latest&&<button type="button" className="t3bi-btn"
-                  onClick={()=>edit({...editor,revision:vault.revision})}>按新版本继续添加</button>}
-                {editor.kind==="add"&&latest&&<p>已有同名记忆，请更改标题。</p>}
-                {(editor.kind==="delete"||editor.kind==="import")&&<p>请取消后重新核对内容。</p>}
-              </div>}
-              {editor.kind === "delete" ? (
-                <>
-                  <strong>忘记「{editor.note.key}」？</strong>
-                  <p>{layer === "shared" ? "影响这个角色的所有项目。" :
-                    otherKeys.has(memoryKeyId(editor.note.key)) ? "删除后会再次使用同名跨项目记忆。" : "只移除此项目内的记录。"}
-                    既有对话仍会保留。</p>
-                </>
-              ) : editor.kind === "import" ? (
-                <>
-                  <strong>导入 {editor.titles.length} 条{layerLabels[editor.layer]}记忆</strong>
-                  <p>{editor.titles.slice(0, 4).join("、")}{editor.titles.length > 4 ? "…" : ""}</p>
-                  <details className="t3bi-preview">
-                    <summary>核对完整内容</summary>
-                    <pre>{editor.raw}</pre>
-                  </details>
-                  <p className="t3bi-hint">同名不同内容时取消整次导入。</p>
-                </>
-              ) : (
-                <>
-                  <label>标题
-                    <input
-                      autoFocus={editor.kind === "add"} required
-                      readOnly={editor.kind === "edit"} value={editor.note.key} placeholder="例如，回答习惯"
-                      onChange={event => setEditor({ ...editor, note: { ...editor.note, key: event.target.value } })}
-                    />
-                  </label>
-                  <label>内容
-                    <textarea
-                      autoFocus={editor.kind === "edit"} rows={4} required
-                      value={editor.note.text} placeholder="记下一条具体的约定"
-                      onChange={event => setEditor({ ...editor, note: { ...editor.note, text: event.target.value } })}
-                    />
-                  </label>
-                  <div className="t3bi-row">
-                    <label className="t3bi-check t3bi-grow">
-                      <input type="checkbox" checked={editor.note.pinned}
-                        onChange={event => setEditor({ ...editor, note: { ...editor.note, pinned: event.target.checked } })} />
-                      置顶
-                    </label>
-                    <span className="t3bi-hint">{[...editor.note.text].length} / 1000</span>
-                  </div>
-                </>
-              )}
+          {!removed && editor?.kind === "candidate" && <KnowledgeEditor
+            key={editor.sequence} role={role} project={project} candidate={editor.draft} vault={vault}
+            onMerge={original => setEditor({ ...editor, draft: { ...editor.draft, original } })}
+            onSave={(change, revision) => void mutate(
+              () => saveKnowledge(scope, role.id, change, revision),
+              "已保存到" + layerLabels[change.scope] + "记忆。", change.scope)}
+            onOnce={editor.accept && (note => { editor.accept!(note); edit(null); })}
+            dismiss={() => edit(null)} />}
+          {!removed && editor && editor.kind !== "candidate" && (
+            <div className="t3bi-note t3bi-edit">
+              {conflict && <p className="t3bi-notice" role="status">资料已更新，请取消后重新核对内容。</p>}
+              {editor.kind === "delete" ? <>
+                <strong>永久遗忘「{editor.note.key}」？</strong>
+                <p>{editor.note.scope === "shared" ? "将从这个角色的所有项目移除。" :
+                  "将从「" + project + "」移除，并撤销这条记录的角色授权。"}正文和替代历史不可恢复。</p>
+                {!!grants.length && <p>其他角色授权的同名项目记录仍可用，将优先于跨项目记忆。</p>}
+                {fallback && <div className="t3bi-prior">
+                  <strong>{expired(fallback, at) ? "同名跨项目记忆已过期" : editor.maskShared || fallback.masked ?
+                    "同名跨项目记忆继续屏蔽" : grants.length ? "项目记录失效后将使用" : "将重新生效的跨项目记忆"}</strong>
+                  <p>{fallback.text}</p>
+                  {!fallback.masked && !expired(fallback, at) && <label className="t3bi-check t3bi-permit">
+                    <input type="checkbox" checked={editor.maskShared}
+                      onChange={event => setEditor({ ...editor, maskShared: event.target.checked })} />
+                    在本项目继续屏蔽这条跨项目记忆
+                  </label>}
+                </div>}
+                <small>已发送的 T3 历史、离线备份和他人已接收的摘录不会随之删除。</small>
+              </> : <>
+                <strong>导入 {editor.titles.length} 条{layerLabels[editor.layer]}记忆</strong>
+                <p>{editor.titles.slice(0, 4).join("、")}{editor.titles.length > 4 ? "…" : ""}</p>
+                <details className="t3bi-preview">
+                  <summary>核对完整内容</summary>
+                  <pre>{editor.raw}</pre>
+                </details>
+                <p className="t3bi-hint">不向其他角色分享。同名内容冲突时取消整次导入。</p>
+                {editor.layer === "shared" && <label className="t3bi-check t3bi-permit">
+                  <input type="checkbox" checked={editor.confirmed}
+                    onChange={event => setEditor({ ...editor, confirmed: event.target.checked })} />
+                  确认仅供{role.name}跨项目使用
+                </label>}
+              </>}
               <div className="t3bi-row t3bi-end">
                 <button type="button" className="t3bi-btn" onClick={() => edit(null)}>取消</button>
-                <button type="submit" disabled={!!conflict} className={"t3bi-btn " + (editor.kind === "delete" ? "t3bi-danger" : "t3bi-primary")}>
-                  {editor.kind === "delete" ? "确认忘记" : editor.kind === "import" ? "确认合并" : "保存记忆"}
+                <button type="button" onClick={apply}
+                  disabled={!!conflict || (editor.kind === "import" && editor.layer === "shared" && !editor.confirmed)}
+                  className={"t3bi-btn " + (editor.kind === "delete" ? "t3bi-danger" : "t3bi-primary")}>
+                  {editor.kind === "delete" ? "确认永久遗忘" : "确认合并"}
                 </button>
               </div>
-            </form>
+            </div>
           )}
           {error && <div className="t3bi-error" role="alert">{error}</div>}
           {status && <div className="t3bi-notice" role="status">{status}</div>}
         </div>
-        {!editor && shown.length === 0 && (
-          <button className="t3bi-empty" type="button" onClick={() =>
-            edit({ kind: "add", note: { ...draft(), scope: layer }, revision: vault.revision })}>
+        {!editor && <>
+          {!shown.length && <button className="t3bi-empty" type="button" onClick={() =>
+            propose({ scope: layer, revision: vault.revision })}>
             <Plus />添加{layerLabels[layer]}记忆
-          </button>
-        )}
-        {shown.map(note => (
-          <article className="t3bi-note" aria-label={note.key} key={note.scope + "/" + note.key}>
-            <div className="t3bi-row">
-              <strong className="t3bi-grow">{note.key}</strong>
-              {!editor && <>
-                <Tool title={note.pinned ? "取消置顶" : "置顶"} onClick={() => mutate(
-                  () => changeNote({ ...note, pinned: !note.pinned }, "correct", vault.revision),
-                  note.pinned ? "已取消置顶。" : "已置顶。",
-                )}>
-                  {note.pinned ? <Pin className="t3bi-pinned" /> : <Pin />}
-                </Tool>
-                <Tool title="修改记忆" onClick={() => { setOriginal(note);edit({ kind: "edit", note, revision: vault.revision }); }}><Pencil /></Tool>
-                <Tool title="忘记记忆" onClick={() => edit({ kind: "delete", note, revision: vault.revision })}><Trash2 /></Tool>
-              </>}
-            </div>
-            <p>{note.text}</p>
-            {layer === "shared" && otherKeys.has(memoryKeyId(note.key)) && <small>此项目正在使用同名项目记忆。</small>}
-          </article>
-        ))}
-        {!editor && <div className="t3bi-row t3bi-files">
-          <ImportFile key={layer} kind="MEMORY" onText={raw => {
-            const entries = parseMemories(raw);
-            if (!entries.length) throw new Error("文件中没有记忆。");
-            edit({ kind: "import", raw, layer, titles: entries.map(n => n.key), revision: vault.revision });
-          }} onError={setError} />
-          <button type="button" className="t3bi-link" disabled={!shown.length}
-            onClick={() => {
-              try { download("MEMORY.md", exportNotes(notes, layer)); }
-              catch (cause) { setError(failure(cause)); }
-            }}
-          ><Download />导出</button>
-        </div>}
-        <p className="t3bi-hint t3bi-foot">{linked(scope)?"本机统一档案":"仅当前客户端"} · 发送时，相关记忆会随消息提供给所选模型。</p>
+          </button>}
+          {shown.map(note => (
+            <article className="t3bi-note" aria-label={note.key} key={JSON.stringify([note.scope, note.receivedFrom, note.key])}>
+              <div className="t3bi-row">
+                <strong className="t3bi-grow">{note.key}</strong>
+                {!note.receivedFrom && <>
+                  <Tool title={note.pinned ? "取消置顶" : "置顶"} onClick={() => void mutate(
+                    () => saveKnowledge(scope, role.id, { op: "correct", scope: note.scope, key: note.key,
+                      text: note.text, pinned: !note.pinned }, vault.revision),
+                    note.pinned ? "已取消置顶。" : "已置顶。",
+                  )}>
+                    <Pin className={note.pinned ? "t3bi-pinned" : ""} />
+                  </Tool>
+                  <Tool title="修改记忆" onClick={() => propose({ scope: layer, revision: vault.revision, original: note })}>
+                    <Pencil />
+                  </Tool>
+                  <Tool title="忘记记忆" onClick={() => edit({
+                    kind: "delete", note, revision: vault.revision, maskShared: false,
+                  })}><Trash2 /></Tool>
+                </>}
+              </div>
+              <p>{note.text}</p>
+              <NoteInfo note={note} roles={vault.roles} at={at} />
+              {layer === "shared" && projectKeys.has(memoryKeyId(note.key)) &&
+                <small>此项目有同名项目记忆，优先使用项目记录。</small>}
+              {note.masked && <button type="button" className="t3bi-link" onClick={() => void mutate(
+                () => saveKnowledge(scope, role.id, { op: "unmask", scope: "shared", key: note.key }, vault.revision),
+                "已在此项目解除屏蔽。")}>在本项目解除屏蔽</button>}
+            </article>
+          ))}
+          <div className="t3bi-row t3bi-files">
+            <ImportFile key={layer} kind="MEMORY" onText={raw => {
+              const entries = parseMemories(raw);
+              if (!entries.length) throw new Error("文件中没有记忆。");
+              edit({ kind: "import", raw, layer, titles: entries.map(n => n.key),
+                revision: vault.revision, confirmed: false });
+            }} onError={setError} />
+            <button type="button" className="t3bi-link" disabled={!owned.some(n => n.scope === layer)}
+              onClick={() => {
+                try { download("MEMORY.md", exportNotes(owned, layer)); }
+                catch (cause) { setError(failure(cause)); }
+              }}
+            ><Download />导出</button>
+          </div>
+          <small className="t3bi-hint">Markdown 只导出自己的正文和置顶状态，请妥善保管。</small>
+        </>}
+        <p className="t3bi-hint t3bi-foot">{linked(scope) ? "本机统一档案" : "仅当前客户端"} · 发送时，相关记忆会随消息提供给所选模型。</p>
       </div>
     </div>
   );

@@ -5,7 +5,8 @@ import { openArchive } from './archive.mjs'
 import { endpoint, maxPacket, seal, unseal } from './archive-wire.mjs'
 import { fail, fields, fingerprint } from './task-store.mjs'
 import { runRole, validateRoleRequest } from './roles.mjs'
-import { memoryKeyId, recallMemories } from './role-memory.mjs'
+import { memoryKeyId } from './role-memory.mjs'
+import { recallPlan } from './knowledge.mjs'
 
 const help = [
   'bot archive · 可选的本机统一档案',
@@ -118,7 +119,7 @@ export async function runArchiveCommand(args,readInput) {
 }
 
 export async function runBoundRole(request,values) {
-  validateRoleRequest(request)
+  validateRoleRequest(request, { bound: true })
   const store = await openArchive(opts(values))
   try {
     const view = store.run({op:'read'})
@@ -134,12 +135,15 @@ export async function runBoundRole(request,values) {
     if (op === 'role.show') return reply({soul:role.soul,id:role.id})
     if (op === 'role.memories') return reply({scope:layer,entries:notes.filter(n=>n.scope===layer)})
     if (op === 'role.chat' || op === 'role.recall') {
-      const local = new Set(notes.filter(n=>n.scope==='project').map(n=>memoryKeyId(n.key)))
-      const entries = notes.filter(n=>n.scope==='project'||!local.has(memoryKeyId(n.key)))
-        .map(({key,text,pinned})=>({key,text,pinned}))
-      const found = recallMemories(entries,text,{limit,budget,matchesOnly:op==='role.recall'})
-      return reply({contextOnly:true, ...(op==='role.chat'?{soul:role.soul}:{}),
-        entries:found.map(n=>({...n,scope:local.has(memoryKeyId(n.key))?'project':'shared'}))})
+      const plan = recallPlan(notes, text, { limit, budget, matchesOnly: op === 'role.recall' })
+      return reply({ contextOnly: true, ...(op === 'role.chat' ? { soul: role.soul } : {}),
+        entries: plan.hits.map(({ note: { key, text, pinned, scope } }) => ({ key, text, pinned, scope })),
+        explanations: plan.hits.map(({ note, reason }) => ({
+          key: note.key, reason, scope: note.scope, recipient: role.name,
+          source: note.meta?.source ?? '旧版记忆', ...(note.meta?.version ? { version: note.meta.version } : {}),
+          ...(note.receivedFrom ? { from: view.roles.find(r => r.id === note.receivedFrom)?.name } : {}),
+        })),
+        conflicts: plan.conflicts.map(c => c.choices[0].key), omitted: plan.omitted })
     }
     let edit
     if (op === 'role.create') {
@@ -147,12 +151,19 @@ export async function runBoundRole(request,values) {
       edit = {kind:'profile',profile:{id:randomUUID(),name,soul:text,avatar:'he',job:'自定义角色'}}
     } else if (op === 'role.edit') edit = {kind:'profile',profile:{...role,soul:text}}
     else if (['role.remember','role.correct','role.forget'].includes(op)) {
-      edit = {kind:'note',id:role.id,scope:layer,change:{op:op.slice(5),key,
-        ...(text!==undefined?{text}:{}),...(pinned!==undefined?{pinned}:{})}}
+      if (op === 'role.forget' && !shared && request.maskShared === undefined &&
+          notes.some(n => n.scope === 'shared' && memoryKeyId(n.key) === memoryKeyId(key))) {
+        fail('ROLE_ARCHIVE', '同键跨项目记忆可能重新生效。请先用 memories --shared 核对，再选择 --mask-shared 或 --use-shared。')
+      }
+      edit = {kind:request.permanent ? 'knowledge' : 'note',id:role.id,scope:layer,change:{op:op.slice(5),key,
+        ...(text!==undefined?{text}:{}),...(pinned!==undefined?{pinned}:{}),
+        ...(request.maskShared !== undefined ? {maskShared:request.maskShared} : {})}}
     } else invalid()
     if (op !== 'role.create' && !expectedRevision) fail('ROLE_ARCHIVE','请先读取统一档案，使用 --revision 指定刚读到的版本。')
     const revision = expectedRevision ?? view.revision
     const result = store.run({op:'apply',edit,expectedRevision:revision,operationId:fingerprint([revision,edit])})
-    return reply({written:!result.replay,revision:result.revision,scope:layer})
+    return reply({written:!result.replay,revision:result.revision,scope:layer,
+      ...(request.permanent ? {permanent:true} : {}),
+      ...(request.maskShared !== undefined ? {maskShared:request.maskShared} : {})})
   } finally {store.close()}
 }

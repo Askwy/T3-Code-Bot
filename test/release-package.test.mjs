@@ -23,12 +23,17 @@ const collaboration = [
 ].map(name => 't3/src/' + name)
 const meetings = [
   'Meeting.tsx', 'meeting.css', 'meetingState.ts', 'meeting.test.ts', 'Meeting.browser.test.tsx',
+  'autoMeeting.ts', 'autoMeeting.test.ts', 'MeetingSetup.tsx', 'MeetingRoom.tsx',
+  'MeetingRecords.tsx', 'meetingJournal.ts', 'meetingJournal.test.ts', 'AutoMeeting.browser.test.tsx',
+  'RoundTable.tsx', 'roundTable.css', 'MeetingCompare.tsx', 'MeetingCompare.browser.test.tsx',
+  'meetingCompare.css', 'meetingDusk.svg',
   'discussion.ts', 'discussion.test.ts',
 ].map(name => 't3/src/' + name)
 const localOnly = [
   'docs/DEVELOPMENT-PLAN.md', 'docs/DEVELOPMENT-PLAN-INTEGRATED.md', 'docs/个人笔记.md',
   'docs/dynamic-dev/review.md', 't3/src/Notes.tsx', 't3/src/settings.private.ts',
-  't3/src/meeting.local.css', 't3/session.log', 't3/.env', 'src/settings.json',
+  't3/src/meeting.local.css', 't3/src/Meeting.prototype.html', 't3/src/Meeting.prototype.tsx',
+  't3/session.log', 't3/.env', 'src/settings.json',
 ]
 const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 const powershell = ['-NoLogo', '-NoProfile', '-NonInteractive']
@@ -81,7 +86,9 @@ function verifySums(dir, names) {
 
 function verifyCollaboration(from, unpacked) {
   for (const name of ['package.json', 'src/bot.mjs', 't3/Build-Frontend.ps1', 'docs/COLLABORATION.md',
-    'docs/dynamic-dev/ROLES.md', 'docs/dynamic-dev/TASKS.md', ...collaboration, ...meetings]) {
+    'docs/dynamic-dev/ROLES.md', 'docs/dynamic-dev/TASKS.md', 'docs/KNOWLEDGE.md', 'src/knowledge.mjs', 'scripts/evaluate-recall.mjs',
+    't3/src/core/knowledge.d.mts','t3/src/KnowledgeEditor.tsx','t3/src/Knowledge.browser.test.tsx',
+    't3/src/Recall.tsx','t3/src/Recall.browser.test.tsx','t3/src/knowledge.test.ts', ...collaboration, ...meetings]) {
     assert.equal(sha(path.join(unpacked, name)), sha(path.join(from, name)), name)
   }
   for (const name of localOnly) assert.equal(existsSync(path.join(unpacked, name)), false, name)
@@ -102,7 +109,7 @@ test('源码包可独立重建，源码时间戳及清单外的隐私文件不�
   const unpacked = extract(path.join(out, sourceName), directory(dir, 'clean'))
   verifyCollaboration(root, unpacked)
   for (const name of [script, '.gitattributes', '.gitignore', 'docs/BUILD.md', 'src/bot.mjs',
-    'test/release-package.test.mjs', 'tests/queue.test.mjs', 'examples/host-fixture.json']) {
+    'test/release-package.test.mjs', 'tests/queue.test.mjs', 'examples/host-fixture.json','scripts/evaluate-recall.mjs']) {
     assert.equal(sha(path.join(unpacked, name)), sha(path.join(root, name)))
   }
   for (const name of ['.git', 'state.sqlite', 'bot-panel.html', 'panel/DynamicDevPanel.exe']) {

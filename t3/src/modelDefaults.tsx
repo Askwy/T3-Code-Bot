@@ -44,7 +44,8 @@ function accepts(descriptor: Descriptor, value: string | boolean) {
     : descriptor.options.some(option => option.id === value);
 }
 function check(models: BotChoice[], model: BotModel) {
-  const matches = models.filter(choice => pair(choice.selection) === pair(model));
+  const matches = models.filter(({selection}) =>
+    selection.instanceId === model.instanceId && selection.model === model.model);
   const chosen = matches.length === 1 ? matches[0]! : null;
   if (!chosen) return { chosen, error: "指定的模型不在当前目录中或匹配不唯一，请重新选择。" };
   if (chosen.disabled) return { chosen, error: "指定的模型" + chosen.disabled + "。" };

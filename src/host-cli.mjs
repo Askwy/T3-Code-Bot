@@ -3,12 +3,13 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { identity, workspaceContext } from './task-cli.mjs'
 import { openTaskHome, fail, identifier } from './task-store.mjs'
 import { contains } from './workspace.mjs'
-import { runHost, validateHostMessage, recoverHost } from './host.mjs'
+import { runHost, validateHostMessage, recoverHost, previewParallel } from './host.mjs'
 
 const help = `bot host · T3 主控接口
 
   bot host demo [--json]                         内存演练，不连接真实模型
   bot host - --home 库 --policy 授权文件          从标准输入提交一份宿主操作
+  bot host plan 需求号 --home 库 --policy 授权文件  核对并行计划，不预留或执行
   bot host recover 需求号 --home 库              核对接续步骤，不重发任务
 
 支持 --root 工程。普通终端联测另需 --actor 会话名，T3 使用实际主控身份。
@@ -29,11 +30,11 @@ function options(args) {
   if (values.help || !args.length) return { cmd: 'help' }
   const [cmd, requestId] = positionals
   const flags = tokens.filter(t => t.kind === 'option').map(t => t.name)
-  if (new Set(flags).size !== flags.length || !['demo', 'recover', '-'].includes(cmd) ||
-      positionals.length !== (cmd === 'recover' ? 2 : 1) ||
+  if (new Set(flags).size !== flags.length || !['demo', 'recover', 'plan', '-'].includes(cmd) ||
+      positionals.length !== (['recover', 'plan'].includes(cmd) ? 2 : 1) ||
       (cmd === 'demo' && flags.some(k => k !== 'json')) ||
       (cmd !== 'demo' && !values.home?.trim()) ||
-      (cmd === '-') !== (values.policy !== undefined) ||
+      ['-', 'plan'].includes(cmd) !== (values.policy !== undefined) ||
       (values.prefs !== undefined && (cmd !== '-' || !values.prefs.trim())) ||
       (values.root !== undefined && !values.root.trim())) {
     fail('INVALID_ARGUMENT', '请核对宿主子命令、授权文件与数据目录。')
@@ -44,7 +45,7 @@ function options(args) {
 function processInput(args, read) {
   const envelope = args.cmd === '-' ? read('-') : null
   if (envelope) validateHostMessage(envelope.message)
-  else if (args.cmd !== 'recover') fail('INVALID_REQUEST', '请输入一份宿主操作。')
+  else if (!['recover', 'plan'].includes(args.cmd)) fail('INVALID_REQUEST', '请输入一份宿主操作。')
   if (args.prefs && envelope.message.op !== 'host.dispatch') {
     fail('INVALID_ARGUMENT', '仅新派工可以指定 --prefs。原有执行按首次回执核对。')
   }
@@ -53,12 +54,13 @@ function processInput(args, read) {
   try {
     const current = workspaceContext(db, args)
     const ctx = identity(db, current, message)
-    if (!envelope) return recoverHost(db, ctx, message.requestId)
+    if (args.cmd === 'recover') return recoverHost(db, ctx, message.requestId)
     const info = lstatSync(args.policy)
     const file = realpathSync.native(args.policy)
     if (!info.isFile() || info.nlink !== 1 || contains(ctx.root, file)) {
       fail('POLICY_PATH', '请将独立的授权文件放在受委派的工程目录之外。')
     }
+    if (args.cmd === 'plan') return previewParallel(db, ctx, read(file), message.requestId)
     if (args.prefs) ctx.preferenceHome = args.prefs
     return runHost(db, ctx, read(file), envelope)
   } finally { db.close() }

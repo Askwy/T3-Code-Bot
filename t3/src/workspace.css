@@ -121,18 +121,30 @@
 .t3b-archive p,.t3b-binding{color:var(--b-sub);font-size:12px;line-height:1.65}
 .t3b-archive input,.t3b-archive select,.t3b-archive fieldset{background:var(--b-paper);color:var(--b-ink);border:1px solid var(--b-line);border-radius:8px;padding:8px;min-width:0;width:100%}
 .t3b-archive fieldset{display:grid;gap:8px}
+.t3b-archive label{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:1.6}
+.t3b-archive input[type=checkbox]{width:auto;flex:none;margin-top:3px;accent-color:var(--b-solid)}
 .t3b-archive footer{justify-content:flex-end}
 .t3b-archive footer button,.t3b-archive .t3b-primary{padding:7px 12px;border-radius:8px}
 .t3b-archive .t3b-primary{background:var(--b-solid);color:white;justify-content:center}
 .t3b-archive [role=alert]{color:var(--destructive);font-weight:550}
 .t3b-inspector{position:absolute;right:0;top:0;bottom:0;width:min(94%,320px);min-height:0;background:var(--b-side);border-left:1px solid var(--b-line);box-shadow:var(--b-shadow);display:flex;flex-direction:column}
-.t3b-inspector.is-wide{position:relative;box-shadow:none;width:268px;flex-shrink:0}
+.t3b-inspector.is-wide{position:relative;box-shadow:none;width:clamp(284px,27%,368px);flex-shrink:0}
 .t3b-menu{max-height:min(70%,420px);overflow-y:auto;position:absolute;inset:auto 14px 89px 14px;max-width:390px;padding:6px;background:var(--b-card);box-shadow:var(--b-shadow);border:1px solid var(--b-line);border-radius:13px}
 .t3b-history,.t3b-rename-form{inset:56px 15px auto auto;width:min(calc(100% - 30px),320px)}
 .t3b-option{width:100%;text-align:left;border-radius:8px;padding:9px 10px;gap:9px;overflow:hidden}
 .t3b-option span{flex:1}.t3b-menu .t3b-filter{display:flex;justify-content:flex-start;margin:4px 4px 9px}
 .t3b-mini,.t3b-menu p,.t3b-rename-form label{display:block;padding:6px 9px;overflow-wrap:anywhere}
 .t3b-menu p{font-size:12px;white-space:pre-line}
+.t3b-me .t3b-tool{margin-left:6px;vertical-align:middle}
+.t3b-recall-line{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11.5px;color:var(--b-accent);margin:0 3px 6px}
+.t3b-recall-line button{text-align:left}
+.t3b-recall{padding:2px 9px 8px;overflow-wrap:anywhere;font-size:12px}
+.t3b-hit,.t3b-recall fieldset{padding:9px 0;border-top:1px solid var(--b-line);min-width:0}
+.t3b-hit span,.t3b-recall small{display:block;white-space:pre-wrap;margin-top:3px}
+.t3b-recall small{color:var(--b-sub);font-size:11px}
+.t3b-recall fieldset button{display:block;text-align:left;padding:7px 9px;margin-top:5px;border-radius:7px;background:var(--b-mark);width:100%}
+.t3b-recall fieldset button:hover{color:var(--b-accent)}
+.t3b-recall legend{font-weight:600;max-width:100%}
 .t3b-rename-form input{display:block;width:100%;border:1px solid var(--b-line);padding:7px;border-radius:7px;margin-top:7px}
 .t3b .t3b-primary{display:inline-flex;background:var(--b-solid);padding:7px 12px;border-radius:8px;color:white;font-size:12px;margin:6px}
 @container t3bot (width < 780px) {.t3b-modes span{display:none}.t3b-rail{flex-basis:188px}.t3b-project{max-width:22%}}

@@ -7,8 +7,9 @@ export function exclusive(left, right) {
   return left.roots.some(a => right.roots.some(b => contains(a, b) || contains(b, a)))
 }
 
-function requests(db) {
-  return db.prepare(`SELECT * FROM requests WHERE state IN ('queued','active','waiting') ORDER BY position`)
+function requests(db, conflictsOnly = false) {
+  const fields = conflictsOnly ? 'id, project, position, state, roots' : '*'
+  return db.prepare(`SELECT ${fields} FROM requests WHERE state IN ('queued','active','waiting') ORDER BY position`)
     .all().map(row => ({ ...row, roots: JSON.parse(row.roots) }))
 }
 
@@ -60,13 +61,13 @@ function tracked(db, requestId) {
     !!db.prepare('SELECT 1 FROM bot_requests WHERE request=?').get(requestId)
 }
 
-function details(db, row, owner) {
+function details(db, row, owner, readQueue = requests) {
   const result = {
     ...summarize(row, owner), owner: row.owner, roots: row.roots,
     progress: JSON.parse(row.progress), outcome: JSON.parse(row.outcome), report: lastReport(db, row.id),
   }
   if (row.state === 'queued') {
-    const prior = conflictsBefore(requests(db), row)
+    const prior = conflictsBefore(readQueue(db), row)
     result.ahead = prior.length
     result.blockedByOtherProject = prior.some(other => other.project !== row.project)
   }
@@ -82,6 +83,14 @@ export function queue(db, project, owner) {
 
 export function status(db, project, owner, requestId) {
   return details(db, lookup(db, project, requestId), owner)
+}
+
+// A panel renders one project inside one read transaction. All its queued
+// rows see the same writers, including conflicting work in other projects.
+export function projectStatusReader(db, project, owner) {
+  let rows
+  const readQueue = () => rows ??= requests(db, true)
+  return requestId => details(db, lookup(db, project, requestId), owner, readQueue)
 }
 
 export function start(db, project, owner, input, roots) {

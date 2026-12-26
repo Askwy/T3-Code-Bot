@@ -18,12 +18,14 @@ const actions = {
 
 function invalid() { fail('INVALID_ROLE_REQUEST', '请核对角色操作、作用范围与字段，不要传入路径、工具或模型配置。') }
 
-export function validateRoleRequest(request) {
+export function validateRoleRequest(request, { bound = false } = {}) {
   if (request?.v !== 1 || typeof request.op !== 'string' || !request.op.startsWith('role.')) invalid()
   const action = request.op.slice(5)
   if (!Object.hasOwn(actions, action)) invalid()
-  fields(request, ['op', 'v', ...actions[action]])
-  for (const key of ['shared', 'pinned']) {
+  const erasure = bound && action === 'forget' ? ['permanent', 'maskShared'] : []
+  fields(request, ['op', 'v', ...actions[action], ...erasure])
+  if (request.shared && request.maskShared !== undefined) invalid()
+  for (const key of ['shared', 'pinned', ...erasure]) {
     if (Object.hasOwn(request, key) && typeof request[key] !== 'boolean') invalid()
   }
   if (request.expectedRevision !== undefined && (typeof request.expectedRevision !== 'string' ||

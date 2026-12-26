@@ -14,7 +14,7 @@ const runtimeModes = ['approval-required', 'auto-accept-edits', 'auto', 'full-ac
 
 function validPolicy(p) {
   return keys(p, ['allowedInstances', 'access', 'maxCalls', 'maxConcurrentChildren', 'maxReviewRounds',
-    'allowHistory', 'maxCost', 'environmentId']) &&
+    'allowHistory', 'maxCost', 'maxTokens', 'environmentId']) &&
     Array.isArray(p.allowedInstances) && p.allowedInstances.every(id) &&
     object(p.access) && Object.entries(p.access).every(([key, value]) =>
       id(key) && ['project', 'summary', 'none', 'unknown'].includes(value)) &&
@@ -98,6 +98,9 @@ export function authorizeDispatch(status, snapshot, input, policy, childRuntimeM
     return denied('ARTIFACT_CHANGED', '成果版本无法确认或已变化，请重新核对。')
   }
   if (!validPolicy(policy)) return denied('INVALID_POLICY', '需要明确的实例授权、资料范围和整数预算。')
+  if (Object.hasOwn(policy, 'maxTokens')) {
+    return denied('TOKENS_UNVERIFIED', '无法保证硬性 Token 上限，已停止新增调用。')
+  }
   if (Object.hasOwn(policy, 'maxCost')) {
     return denied('COST_UNVERIFIED', '无法保证硬性金额上限。请明确选择可执行的次数预算或停止。')
   }

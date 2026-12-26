@@ -31,7 +31,7 @@ function fixture(t) {
     writeFileSync(file, text)
   }
   for (const name of ['t3/Build-Frontend.ps1','t3/Panel-Checks.ps1','t3/prepare.mjs',
-    'src/public-text.mjs','src/role-memory.mjs','src/archive-wire.mjs',
+    'src/public-text.mjs','src/role-memory.mjs','src/knowledge.mjs','src/archive-wire.mjs',
     't3/patches/preserve-usage.patch','t3/patches/host-6261108.patch','package.json']) {
     put('bot/' + name, readFileSync(path.join(root,name)))
   }
@@ -131,7 +131,7 @@ test('面板构建与复用要求已检查、精确的来源、宿主和完整�
   assert.ok(!raw.includes(path.basename(dir)))
   const record = JSON.parse(raw)
   assert.equal(record.checked,true)
-  for (const name of ['t3/patches/host-6261108.patch','t3/patches/preserve-usage.patch','src/archive-wire.mjs','t3/port-current.mjs']) {
+  for (const name of ['t3/patches/host-6261108.patch','t3/patches/preserve-usage.patch','src/archive-wire.mjs','src/knowledge.mjs','t3/port-current.mjs']) {
     assert.match(record.inputs[name],/^[a-f0-9]{64}$/)
   }
   assert.equal(inspect('-UpstreamCommit',current).selectedBuild,'source-changed')

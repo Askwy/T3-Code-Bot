@@ -8,11 +8,16 @@ import {AppRoot} from "~/AppRoot";
 import "~/components/ChatView";
 import {__setClientSettingsForTests} from "~/hooks/useSettings";
 import {getRouter} from "~/router";
-import {ENVIRONMENT_ID,PROJECT_ID,installFakeEnvironment,threadWithHistory,dispatchedCommands,
+import {ENVIRONMENT_ID,PROJECT_ID,installFakeEnvironment,threadWithHistory,dispatchedCommands,pushThreadEvent,
   CLAUDE_PROVIDER,CODEX_PROVIDER,type FakeDriver} from "../../test/fakeEnvironment";
 import {render} from "../../test/render";
-import {confirmSend,reserveSend,roomKey,readBook,writeBook} from "./rooms";
+import {confirmSend,reserveSend,roomKey,readBook,writeBook,userPart} from "./rooms";
 import {loadVault,editNote} from "./storage";
+
+vi.mock(import("./rooms"),async original=>{
+  const rooms=await original();
+  return {...rooms,userPart:vi.fn(rooms.userPart)};
+});
 
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts",async(importOriginal)=>{
   const [actual,{fakeDriver},Layer]=await Promise.all([
@@ -78,7 +83,23 @@ it("opens independent T3 histories, keeps role notes scoped, and isolates a new 
   await userEvent.click(page.getByRole("button",{name:"展开独立窗口"}));
   // capture:float
   await userEvent.click(b("mode-desk"));
+  // A live update to the same reply must reach the screen without parsing
+  // an earlier user message again or replacing the active text area.
+  await vi.waitFor(()=>expect(b("chat-lan").element().textContent).toContain("中文作为主字幕"));
+  const answer=lan.items.find(item=>item.type==="assistant_message")!;
+  const input=b("draft-lan").element();
+  await userEvent.click(b("draft-lan"));
+  vi.mocked(userPart).mockClear();
   await userEvent.fill(b("draft-lan"),"暂时不跨模型发送的草稿");
+  pushThreadEvent({
+    id:"lan-update" as Parameters<typeof pushThreadEvent>[0]["id"],
+    type:"turn-item.updated",threadId:lan.id,occurredAt:answer.updatedAt,
+    payload:{...answer,text:answer.text+"\n\n更新后的字幕示例。"},
+  });
+  await vi.waitFor(()=>expect(b("chat-lan").element().textContent).toContain("更新后的字幕示例"));
+  expect(userPart).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(input);
+  await expect.element(b("draft-lan")).toHaveValue("暂时不跨模型发送的草稿");
   await userEvent.click(b("model-lan"));
   await userEvent.click(page.getByRole("button",{name:/Claude Opus 4.6/}));
   await userEvent.click(page.getByRole("button",{name:"另开对话"}));
