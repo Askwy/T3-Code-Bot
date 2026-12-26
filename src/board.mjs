@@ -1,5 +1,7 @@
 import path from 'node:path'
-import { status } from './queue.mjs'
+import { projectStatusReader } from './queue.mjs'
+import { boardQueries, checkedText } from './board-read.mjs'
+import { createPanelLive } from './panel-live.mjs'
 import { detect } from './trees.mjs'
 import { contains, pathKey } from './workspace.mjs'
 import { hostProject, panelAgentIds, panelProgress, panelText, taskProjection } from './panel-task.mjs'
@@ -58,13 +60,12 @@ function team(job, report) {
   return agents.sort((a, b) => Number(b.id === 'main') - Number(a.id === 'main'))
 }
 
-function item(db, project, row, links, projectTask, visibleIndex) {
+function item(db, row, links, { identity, readStatus, projectTask, check }, visibleIndex) {
   // A queued bot request has no work or handoff yet. The queue's status()
   // counts all conflicting writers, including other users and workspaces.
   const job = visibleIndex !== undefined && row.state === 'queued'
     ? { ...row, ahead: visibleIndex, progress: null }
-    : status(db, project.tag, null, row.id)
-  const identity = hostProject(project.identity)
+    : readStatus(row.id)
   const bot = projectTask(job, identity, links)
   const events = db.prepare(`SELECT revision, action, label, detail, created FROM activity
     WHERE request=? ORDER BY revision DESC LIMIT 60`).all(row.id)
@@ -73,7 +74,7 @@ function item(db, project, row, links, projectTask, visibleIndex) {
   const stage = job.needsNewDecision ? '等待新主控重新提问' :
     stages[job.state] || report?.stage || (job.progress ? '进度已更新' : '主控已接单')
   const next = nextStep(job, report)
-  const display = bot ? panelText : value => value
+  const display = bot ? check : value => value
   if (bot) panelAgentIds(agents, next)
   if (bot && next) {
     next.task = display(next.task)
@@ -131,12 +132,14 @@ function selection(db, catalog, { selected, root = process.cwd(), projectId, exp
   const scoped = Boolean(current.treeRoot) || selected === currentFolder
   const exact = scoped || current.enabled
   const key = pathKey(current.projectRoot)
-  const locations = db.prepare('SELECT project,folder FROM locations').all()
-    .filter(loc => exact ? loc.folder === key : contains(loc.folder, root))
-    .sort((a, b) => b.folder.length - a.folder.length)
+  const locations = exact
+    ? db.prepare('SELECT project,folder FROM locations WHERE folder=?').all(key)
+    : db.prepare('SELECT project,folder FROM locations').all()
+      .filter(loc => contains(loc.folder, root))
+      .sort((a, b) => b.folder.length - a.folder.length)
   const nearest = locations[0]?.folder
-  const local = catalog.filter(p => (exact && pathKey(p.root) === key) ||
-    locations.some(loc => loc.folder === nearest && loc.project === p.tag))
+  const nearby = new Set(locations.filter(loc => loc.folder === nearest).map(loc => loc.project))
+  const local = catalog.filter(p => (exact && pathKey(p.root) === key) || nearby.has(p.tag))
 
   // A shared T3 ID can disambiguate records at this path, but must never
   // select a parent or sibling in place of a managed child.
@@ -164,9 +167,15 @@ function catalogView(db, options) {
     GROUP BY p.tag ORDER BY unfinished DESC, recent DESC, p.tag`).all()
   const { project, preview, access } = selection(db, catalog, options)
   const choices = preview ? [preview, ...catalog] : catalog
+  const names = new Map()
+  for (const choice of choices) {
+    const name = path.basename(choice.root)
+    if (!names.has(name)) names.set(name, choice.tag)
+    else if (names.get(name) !== choice.tag) names.set(name, null)
+  }
   const projects = choices.map(project => {
     const name = path.basename(project.root) || project.root
-    const duplicate = choices.some(p => p.tag !== project.tag && path.basename(p.root) === name)
+    const duplicate = names.has(name) && names.get(name) !== project.tag
     const suffix = project === preview ? '当前目录' : project.tag.slice(0, 6)
     return { id: project.tag, name: duplicate ? `${name} · ${suffix}` : name,
       path: project.root, open: project.unfinished }
@@ -200,35 +209,84 @@ function scopedView(db, { root, selected, viewerId }) {
   return { project, access: detect(db, root), projects }
 }
 
+function projectTasks(db, project, root, viewerId) {
+  const scoped = viewerId !== undefined
+  const source = scoped ? `FROM requests r JOIN bot_requests b ON b.request=r.id
+    WHERE r.project=? AND b.user_id=? AND panel_path_key(b.root)=?` : 'FROM requests r WHERE r.project=?'
+  const args = scoped ? [project.tag, viewerId, pathKey(root)] : [project.tag]
+  const live = db.prepare(`SELECT r.id,r.created,r.updated,r.state,r.goal,r.risk ${source}
+    AND r.state IN ('active','waiting','queued') ORDER BY r.state='queued',r.position`).all(...args)
+  const history = db.prepare(`SELECT r.id,r.created,r.updated ${source}
+    AND r.state IN ('completed','cancelled') ORDER BY r.updated DESC,r.position DESC LIMIT 20`).all(...args)
+  const queries = boardQueries(db)
+  const context = {
+    readStatus: projectStatusReader(queries, project.tag, null), projectTask: taskProjection(queries),
+    identity: hostProject(project.identity), check: checkedText(panelText),
+  }
+  const links = []
+  const tasks = []
+  for (const row of [...live, ...history]) {
+    tasks.push(item(queries, row, links, context, scoped ? tasks.length : undefined))
+  }
+  return { links, tasks, open: live.length }
+}
+
 // One read transaction gives the roster, handoff and timeline a consistent revision.
 // Only the selected project's work is sent to the window.
-export function board(db, { selected, root, projectId, exportOnly = false, viewerId } = {}) {
+function readBoard(db, { selected, root, projectId, exportOnly = false, viewerId } = {}, readTasks) {
   db.exec('BEGIN')
   try {
     const scoped = viewerId !== undefined
     const { project, preview, access, projects } = scoped
       ? scopedView(db, { selected, root, viewerId })
       : catalogView(db, { selected, root, projectId, exportOnly })
-    const links = []
-    const tasks = []
-    if (project && project !== preview) {
-      const source = scoped ? `FROM requests r JOIN bot_requests b ON b.request=r.id
-        WHERE r.project=? AND b.user_id=? AND panel_path_key(b.root)=?` : 'FROM requests r WHERE r.project=?'
-      const args = scoped ? [project.tag, viewerId, pathKey(root)] : [project.tag]
-      const live = db.prepare(`SELECT r.id,r.created,r.updated,r.state,r.goal,r.risk ${source}
-        AND r.state IN ('active','waiting','queued') ORDER BY r.state='queued',r.position`).all(...args)
-      const history = db.prepare(`SELECT r.id,r.created,r.updated ${source}
-        AND r.state IN ('completed','cancelled') ORDER BY r.updated DESC,r.position DESC LIMIT 20`).all(...args)
-      if (scoped) projects[0].open = live.length
-      const projectTask = taskProjection(db)
-      for (const row of [...live, ...history]) {
-        tasks.push(item(db, project, row, links, projectTask, scoped ? tasks.length : undefined))
-      }
-    }
+    const { links, tasks, open } = project && project !== preview
+      ? readTasks(db, project, root, viewerId, access) : { links: [], tasks: [], open: 0 }
+    if (scoped) projects[0].open = open
     const entry = access.enabled ? 'enabled' : access.source === 'unknown' ? 'unknown' : 'missing'
     const data = { projects, selected: project?.tag ?? null, entry, entrySource: access.source, tasks }
     return { data, links }
   } finally {
     db.exec('COMMIT')
   }
+}
+
+export function board(db, options) {
+  return readBoard(db, options, projectTasks)
+}
+
+// Only the feed's read-only connection retains a single SQL projection.
+// Check the binding and the filesystem on every poll, even without commits.
+// projectLive clears/replaces observations on each frame. Only the final
+// serialized line leaves this reader; callers cannot mutate retained tasks.
+export function createPanelReader(db, liveOptions) {
+  const projectLive = createPanelLive(liveOptions)
+  const version = db.prepare('PRAGMA main.data_version')
+  const writes = db.prepare('SELECT total_changes() AS count')
+  let last
+  function render(options, sequence, canReadHost) {
+    const previous = last
+    last = undefined
+    const { data, links } = readBoard(db, options, (connection, project, root, viewerId, access) => {
+      const revision = version.get().data_version
+      const count = writes.get().count
+      const binding = JSON.stringify([project.tag, project.identity, pathKey(root ?? process.cwd()),
+        viewerId, access.projectRoot, access.source])
+      if (previous?.binding === binding && previous.revision === revision && previous.count === count) {
+        last = previous
+        return last.value
+      }
+      const value = projectTasks(connection, project, root, viewerId)
+      last = { revision, count, binding, value }
+      return value
+    })
+    if (previous?.binding !== last?.binding) projectLive({ tasks: [] }, [])
+    projectLive(data, canReadHost ? links : [])
+    return JSON.stringify({ data, sequence, time: new Date().toISOString() })
+  }
+  function close() {
+    last = undefined
+    projectLive({ tasks: [] }, [])
+  }
+  return { render, close }
 }

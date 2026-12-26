@@ -352,10 +352,13 @@ export function exportNotes(notes: MemoryNote[], layer: Layer) {
   return encodeMemories(layerEntries(notes, layer));
 }
 
-export function explainRecall(notes: MemoryNote[], query: string, options: RecallOptions = {}) {
-  const words = Array.from(query.slice(0, 8192).replace(/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu, " "))
+export function recallWords(query: string) {
+  return Array.from(query.slice(0, 8192).replace(/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu, " "))
     .slice(0, 4096).join("");
-  return recallPlan(notes, words, options);
+}
+
+export function explainRecall(notes: MemoryNote[], query: string, options: RecallOptions = {}) {
+  return recallPlan(notes, recallWords(query), options);
 }
 
 export function recall(notes: MemoryNote[], query: string): MemoryNote[] {

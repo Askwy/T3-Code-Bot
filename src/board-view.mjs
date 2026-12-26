@@ -1,5 +1,6 @@
 import { normalizePaths, snapshotArtifact } from './artifacts.mjs'
 import { attemptsFor } from './attempts.mjs'
+import { boardQueries, checkedText } from './board-read.mjs'
 import { decisionsFor } from './decisions.mjs'
 import { deliveryCheck } from './evidence.mjs'
 import { pendingSwitch } from './host-state.mjs'
@@ -91,14 +92,14 @@ function progress(db, row, attempts, decisions, report, display) {
   return info
 }
 
-function projectTask(db, row, root, userId, versions) {
+function projectTask(db, row, root, userId, versions, check) {
   const attempts = attemptsFor(db, row.id)
   const decisions = decisionsFor(db, row.id)
   const report = lastReport(db, row.id)
   const privateIds = [row.owner, userId, ...attempts.flatMap(a => [a.owner, a.workerId, a.taskId]),
     ...(report?.agents ?? []).flatMap(a => [a.threadId, a.id])].filter(Boolean)
   const display = text => privateIds.some(id => text === id || (id.length >= 8 && text?.includes(id)))
-    ? hidden : boardText(text)
+    ? hidden : check(text)
   const paths = normalizePaths(JSON.parse(row.paths))
   const scope = panelProgress({ done: [], pending: [], locations: paths }).locations
     .filter(name => display(name) === name)
@@ -134,10 +135,12 @@ export function boardTasks(db, { project, root, userId }) {
   // Restrict the query to one enrolled principal, project and worktree. Never
   // return host receipts, controller IDs, options, commands, file data or links.
   db.function('board_path_key', { directOnly: true, deterministic: true }, pathKey)
+  const queries = boardQueries(db)
+  const check = checkedText(boardText)
   const versions = new Map()
   const rows = db.prepare(`SELECT r.id,r.project,r.goal,r.state,r.updated,r.owner,r.revision,r.risk,b.paths,b.criteria,
     json_extract(r.progress,'$.next') AS next, json_extract(r.outcome,'$.artifact') AS delivered,
     json_extract(r.outcome,'$.items') AS deliveredItems FROM requests r JOIN bot_requests b ON b.request=r.id
     WHERE r.project=? AND b.user_id=? AND board_path_key(b.root)=? ORDER BY r.updated DESC,r.position DESC`)
-  return rows.all(project, userId, pathKey(root)).map(row => projectTask(db, row, root, userId, versions))
+  return rows.all(project, userId, pathKey(root)).map(row => projectTask(queries, row, root, userId, versions, check))
 }

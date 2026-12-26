@@ -27,13 +27,15 @@ function observation(raw, { threadId, projectId, parent }) {
   return { state: value.state, model }
 }
 
-function entities(data) {
+function entities(data, links) {
   const result = new Map()
+  const linked = new Set(links.map(link => link.request))
   for (const task of data.tasks) {
+    const target = linked.has(task.id)
     for (const [kind, items] of [['agent', task.agents], ['attempt', task.bot?.attempts]]) {
       for (const item of items ?? []) {
         delete item.live
-        result.set(JSON.stringify([task.id, kind, item.id]), item)
+        if (target) result.set(JSON.stringify([task.id, kind, item.id]), item)
       }
     }
   }
@@ -101,7 +103,8 @@ export function createPanelLive({ readThread, now = Date.now, ttl = 12000, concu
   }
 
   return function project(data, links) {
-    const targets = entities(data)
+    if (!Array.isArray(links)) links = [...links]
+    const targets = entities(data, links)
     const next = new Map()
     const time = now()
     for (const { request, agent, attemptId, threadId, projectId = null, parent = null } of links) {

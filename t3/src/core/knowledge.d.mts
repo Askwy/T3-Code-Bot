@@ -54,3 +54,4 @@ export function retireKnowledge(state: KnowledgeState, id: string): void;
 export function checkSharedCapacity(state: KnowledgeState, place: string): void;
 export function portableNotes(notes: Record<string, MemoryNote[]>): Record<string, MemoryNote[]>;
 export function recallPlan(notes: MemoryNote[], query?: string, options?: RecallOptions): RecallPlan;
+export function prepareRecall(notes: MemoryNote[]): (query: string) => RecallPlan;

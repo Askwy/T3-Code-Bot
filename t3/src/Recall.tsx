@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { explainRecall, type MemoryNote, type Persona } from "./storage";
-import type { RecallPlan } from "./core/knowledge.mjs";
+import { explainRecall, recallWords, type MemoryNote, type Persona } from "./storage";
+import { prepareRecall, type RecallPlan } from "./core/knowledge.mjs";
 
 type Destination = { room: string; instance: string | undefined; thread: string | null };
 type Stage = { destination: Destination; accept: (note: MemoryNote) => void };
@@ -90,8 +90,13 @@ export function useRecall(s: Source) {
     return () => { window.clearTimeout(timer); window.removeEventListener("focus", refresh); };
   }, [s.notes, s.enabled, tick, once, choices]);
   const options = useMemo(() => ({ ...(once && { once }), ...(choices && { choices }) }), [once, choices]);
-  const plan = useMemo(() => explainRecall(s.enabled ? s.notes : [], s.query, options),
-    [s.enabled, s.notes, s.query, options, tick]);
+  const previewSearch = useMemo(
+    () => s.enabled && !once && !choices ? prepareRecall(s.notes) : null,
+    [s.enabled, s.notes, identity, once, choices],
+  );
+  const plan = useMemo(() => previewSearch ? previewSearch(recallWords(s.query)) :
+    explainRecall(s.enabled ? s.notes : [], s.query, options),
+    [previewSearch, s.enabled, s.notes, s.query, options, tick]);
   function assertCurrent() {
     const now = Date.now();
     if (live.current?.preview !== preview ||

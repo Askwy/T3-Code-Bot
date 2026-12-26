@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, BookmarkPlus, Brain, Check, ChevronDown, Clipboard, Columns2, CornerUpRight, Ellipsis, Forward,
   ExternalLink, History, LoaderCircle, MessageSquarePlus, Minus, PencilLine, Quote, Search,
   ShieldCheck, Square, X } from "lucide-react";
@@ -6,7 +6,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 import ChatMarkdown from "../components/ChatMarkdown";
 import { Avatar } from "./Avatar";
 import type { BotPlace } from "./entry";
-import { useBotThread, type BotHost, type BotModel } from "./host";
+import { useBotThread, type BotHost, type BotMessage, type BotModel } from "./host";
 import { confirmSend, editRoom, getSession, makeTurn, newRoom, readBook, reserveSend, roomKey, setSession,
   userPart, writeBook, type Book, type Room } from "./rooms";
 import { verifyArchive } from "./archive";
@@ -35,7 +35,16 @@ type Props = HandoffProps & {
 };
 const reason = (e: unknown) => e instanceof Error && /[\u4e00-\u9fa5]/u.test(e.message)
   ? e.message : "未能核实操作结果。请检查 T3 原生对话，勿重复发送。";
-const countTime = (time: number) => time ? new Date(time).toLocaleDateString("zh-CN",{month:"short",day:"numeric"}) : "草稿";
+// Share the formatter across one list, but pick up a changed system time zone
+// when the menu opens again.
+const roomDate = () => {
+  const format = new Intl.DateTimeFormat("zh-CN", {month:"short",day:"numeric"});
+  return (time: number) => {
+    if (!time) return "草稿";
+    const date = new Date(time);
+    return Number.isNaN(date.getTime()) ? date.toString() : format.format(date);
+  };
+};
 const highlights: Record<string,string[]> = {
   bot:["梳理当前项目的任务","检查上线前的风险"],
   lan:["给出两种界面思路","梳理核心交互"],
@@ -55,8 +64,12 @@ export function Tool({ title, action, children, test, active = false, disabled =
 
 function chooseInitial(key: string, place: BotPlace, roleId: string, host: BotHost) {
   const book = readBook(key);
+  let initialMemory: boolean | undefined;
   for (const room of book.rooms) {
-    if (!room.thread && !room.model) room.memory = startsWithMemory(place,roleId,host,room.memory);
+    if (!room.thread && !room.model && room.memory) {
+      initialMemory ??= startsWithMemory(place,roleId,host,true);
+      room.memory = initialMemory;
+    }
   }
   const selected = getSession(key + ":current");
   return { book, current: book.rooms.find(r => r.id === selected)?.id ?? book.rooms[0]!.id };
@@ -71,6 +84,7 @@ function RoleWindow(p: Props) {
   const [state, set] = useState(() => chooseInitial(key, p.place, p.person.id, p.host));
   const [problem, report] = useState("");
   const [history, show] = useState(false);
+  const countTime = history ? roomDate() : null;
   const { book, current } = state;
   const room = book.rooms.find(r => r.id === current) ?? book.rooms[0]!;
   function open(value: Book, id: string) {
@@ -126,7 +140,7 @@ function RoleWindow(p: Props) {
       {p.onSplit && <Tool title="与另一个角色并排" action={p.onSplit}><Columns2 size={16}/></Tool>}
       {p.onFloat && <Tool title="悬浮到主对话上方" action={p.onFloat}><ExternalLink size={16}/></Tool>}
     </header>
-    {history && <div className="t3b-overlay" onKeyDown={event=>{if(event.key==="Escape"){event.stopPropagation();show(false)}}}>
+    {countTime && <div className="t3b-overlay" onKeyDown={event=>{if(event.key==="Escape"){event.stopPropagation();show(false)}}}>
       <button className="t3b-dismiss" aria-label="关闭会话列表" onClick={()=>show(false)}/>
       <div className="t3b-menu t3b-history">
         <div className="t3b-mini">{p.person.name}的对话 · {book.rooms.length}</div>
@@ -145,8 +159,85 @@ function RoleWindow(p: Props) {
 
 type RoomProps = Props & { room:Room; book:Book; base:string; save:(room:Room)=>void;
   add:(model:BotModel|null,summary?:string)=>void; reload:()=>void };
-const truncate = (text:string, limit:number) => Array.from(text).slice(0,limit).join("");
+function truncate(text:string, limit:number) {
+  if (text.length <= limit) return text;
+  let end = 0;
+  for (const char of text) {
+    end += char.length;
+    if (--limit === 0) break;
+  }
+  return text.slice(0,end);
+}
 const formatRef = (model: BotModel) => model.instanceId + " · " + model.model;
+
+type Transfer = {message:string;reply:string;excerpt:string;initial:"menu"|"transfer"};
+type MessageView = {
+  name: string; avatar: string; root: string; environmentId: string;
+  onMemory: Props["onMemory"];
+  openTransfer: (value: Transfer) => void;
+  copyId: (id: string) => void;
+  setOperation: (value: string) => void;
+};
+
+// Typing leaves the list untouched. A new T3 snapshot can replace every row
+// object, so pass each row its display values and stable event handlers.
+const MessageList = memo(function MessageList({messages,busy,copied,...view}: MessageView & {
+  messages: BotMessage[]; busy: boolean; copied: string;
+}) {
+  return messages.map((m,index) => <MessageRow key={m.id} {...m} {...view}
+    streaming={busy && index===messages.length-1} copied={m.id===copied}/>);
+});
+
+const MessageRow = memo(function MessageRow({id,role,text,time,name,avatar,root,environmentId,
+  streaming,copied,onMemory,openTransfer,copyId,setOperation}: MessageView & BotMessage & {
+  streaming: boolean; copied: boolean;
+}) {
+  const message = role === "user" ? userPart(text) : text;
+  function candidate(button: HTMLButtonElement) {
+    const body = button.closest(".t3b-message,.t3b-me")?.querySelector(".t3h-bodytext,.t3b-usertext") ?? null;
+    const selected = window.getSelection();
+    const excerpt = selectedExcerpt(body, selected);
+    if (selected && !selected.isCollapsed && !excerpt) {
+      setOperation("请在这条消息内选择要摘录的文字。");
+      return;
+    }
+    const value = excerpt || message;
+    const snippet = truncate(value,1000);
+    const source = (role === "user" ? "我的消息 · "+name : name+"的回复") + (time?" · "+time:"");
+    onMemory(snippet, source + (snippet.length<value.length ? " · 已截至前 1000 字" : ""));
+  }
+  function share(button:HTMLButtonElement,initial:Transfer["initial"]) {
+    const content=button.closest(".t3b-message")?.querySelector(".t3h-bodytext")??null;
+    openTransfer({message:id,reply:text,initial,excerpt:selectedExcerpt(content,window.getSelection())});
+  }
+  if (role==="user") return <div className="t3b-me"><span className="t3b-usertext">{message}</span>
+    <button type="button" className="t3b-tool" aria-label="从我的消息摘录记忆" title="从我的消息摘录记忆"
+      onMouseDown={e=>e.preventDefault()} onClick={e=>candidate(e.currentTarget)}><BookmarkPlus size={14}/></button>
+  </div>;
+  return <article className="t3b-reply">
+    <Avatar avatar={avatar} size={29}/>
+    <div className="t3b-message">
+      <div className="t3b-who"><b>{name}</b><small>{time}</small></div>
+      <div className="t3h-bodytext"><ChatMarkdown text={text} cwd={root} environmentId={EnvironmentId.make(environmentId)}
+        parseRawHtml={false} previewMarkdownFences={false} renderInsights={false}
+        isStreaming={streaming} streamingId={id} className="t3b-markdown"/></div>
+      <div className="t3b-actions">
+        <button type="button" className="t3h-open" aria-label="转交给角色" title="转交给角色"
+          disabled={streaming} onMouseDown={e=>e.preventDefault()}
+          onClick={e=>share(e.currentTarget,"transfer")}><Forward size={14}/>转交</button>
+        <button type="button" className="t3b-tool" aria-label="更多交接操作" title="邀请审查、汇报、创建任务或分享至会议室"
+          disabled={streaming} onMouseDown={e=>e.preventDefault()}
+          onClick={e=>share(e.currentTarget,"menu")}><Ellipsis size={16}/></button>
+        <button type="button" className="t3b-tool" aria-label="摘录为记忆" title="摘录为记忆"
+          disabled={streaming} onMouseDown={e=>e.preventDefault()}
+          onClick={e=>candidate(e.currentTarget)}><BookmarkPlus size={14}/></button>
+        <Tool title="复制回复" action={()=>{void navigator.clipboard.writeText(text).then(()=>copyId(id)).catch(()=>setOperation("复制未完成，请选中文字复制。"))}}>
+          {copied?<Check size={14}/>:<Clipboard size={14}/>}
+        </Tool>
+      </div>
+    </div>
+  </article>;
+});
 
 function RoomChat(p:RoomProps) {
   const {place,person,host,room,notes,base} = p;
@@ -172,7 +263,7 @@ function RoomChat(p:RoomProps) {
     return ()=>window.removeEventListener(handoffEvent,restore);
   },[base,draftKey,draftError,room.id,room.thread,room.handoff]);
   const [excerpt,setExcerpt]=useState("");
-  const [transfer,openTransfer]=useState<{message:string;reply:string;excerpt:string;initial:"menu"|"transfer"}|null>(null);
+  const [transfer,openTransfer]=useState<Transfer|null>(null);
   const [modelSearch,search]=useState("");
   const [pop,toggle]=useState<"model"|"details"|"rename"|"handoff"|null>(null);
   const [cross,setCross]=useState<BotModel|null>(null);
@@ -295,17 +386,6 @@ function RoomChat(p:RoomProps) {
     setOperation("已放进本窗口草稿。请检查摘录后再发送。");
     input.current?.focus();
   }
-  function candidate(button: HTMLButtonElement, message: string, source: string) {
-    const body = button.closest(".t3b-message,.t3b-me")?.querySelector(".t3h-bodytext,.t3b-usertext") ?? null;
-    const selected = window.getSelection();
-    const excerpt = selectedExcerpt(body, selected);
-    if (selected && !selected.isCollapsed && !excerpt) {
-      setOperation("请在这条消息内选择要摘录的文字。");
-      return;
-    }
-    const value = excerpt || message;
-    p.onMemory(truncate(value,1000), source + ([...value].length>1000 ? " · 已截至前 1000 字" : ""));
-  }
   function handoff(){
     // Selection must be entirely within this conversation, never the other
     // pane or the primary chat. Do not auto-quote a whole reply or its metadata.
@@ -314,10 +394,6 @@ function RoomChat(p:RoomProps) {
       feed.current?.contains(selected.getRangeAt(0).commonAncestorContainer);
     setExcerpt(local ? truncate(selected.toString().trim(),1500) : "");
     toggle("handoff");
-  }
-  function share(button:HTMLButtonElement,message:string,reply:string,initial:"transfer"|"menu"){
-    const content=button.closest(".t3b-message")?.querySelector(".t3h-bodytext")??null;
-    openTransfer({message,reply,initial,excerpt:selectedExcerpt(content,window.getSelection())});
   }
   const providerChanged=room.thread && session.currentModel && planned &&
     session.currentModel.instanceId !== planned.instanceId;
@@ -348,36 +424,9 @@ function RoomChat(p:RoomProps) {
       </div>:null}
       {room.thread && !session.messages.length && !session.error && !session.busy &&
         <div className="t3b-loading">{session.loading?"正在同步会话…":"本对话还没有可显示的消息。"}</div>}
-      {session.messages.map(m=>m.role==="user"?
-        <div className="t3b-me" key={m.id}><span className="t3b-usertext">{userPart(m.text)}</span>
-          <button type="button" className="t3b-tool" aria-label="从我的消息摘录记忆" title="从我的消息摘录记忆"
-            onMouseDown={e=>e.preventDefault()} onClick={e=>candidate(e.currentTarget,userPart(m.text),
-              "我的消息 · "+name+(m.time?" · "+m.time:""))}><BookmarkPlus size={14}/></button>
-        </div>:
-        <article className="t3b-reply" key={m.id}>
-          <Avatar avatar={person.avatar} size={29}/>
-          <div className="t3b-message">
-            <div className="t3b-who"><b>{name}</b><small>{m.time}</small></div>
-            <div className="t3h-bodytext"><ChatMarkdown text={m.text} cwd={place.root} environmentId={EnvironmentId.make(place.environmentId)}
-              parseRawHtml={false} previewMarkdownFences={false} renderInsights={false}
-              isStreaming={m===last&&session.busy} streamingId={m.id} className="t3b-markdown"/></div>
-            <div className="t3b-actions">
-              <button type="button" className="t3h-open" aria-label="转交给角色" title="转交给角色"
-                disabled={m===last&&session.busy} onMouseDown={e=>e.preventDefault()}
-                onClick={e=>share(e.currentTarget,m.id,m.text,"transfer")}><Forward size={14}/>转交</button>
-              <button type="button" className="t3b-tool" aria-label="更多交接操作" title="邀请审查、汇报、创建任务或分享至会议室"
-                disabled={m===last&&session.busy} onMouseDown={e=>e.preventDefault()}
-                onClick={e=>share(e.currentTarget,m.id,m.text,"menu")}><Ellipsis size={16}/></button>
-              <button type="button" className="t3b-tool" aria-label="摘录为记忆" title="摘录为记忆"
-                disabled={m===last&&session.busy} onMouseDown={e=>e.preventDefault()}
-                onClick={e=>candidate(e.currentTarget,m.text,name+"的回复"+(m.time?" · "+m.time:""))}>
-                <BookmarkPlus size={14}/></button>
-              <Tool title="复制回复" action={()=>{void navigator.clipboard.writeText(m.text).then(()=>copyId(m.id)).catch(()=>setOperation("复制未完成，请选中文字复制。"))}}>
-                {copied===m.id?<Check size={14}/>:<Clipboard size={14}/>}
-              </Tool>
-            </div>
-          </div>
-        </article>)}
+      <MessageList messages={session.messages} busy={session.busy} copied={copied} name={name} avatar={person.avatar}
+        root={place.root} environmentId={place.environmentId} onMemory={p.onMemory}
+        openTransfer={openTransfer} copyId={copyId} setOperation={setOperation}/>
       {(sending || session.busy) && <div className="t3b-running" role="status"><LoaderCircle size={14} className="t3b-spin"/>{sending?"正在发送…":name+" 正在处理"}</div>}
     </div>
     {transfer && room.thread && !session.error && session.messages.some(m=>m.id===transfer.message&&

@@ -11,10 +11,17 @@ const adjacent = /~[\\/]\S|(?:导出到|保存至|输出到|写到|存到|打开
 
 export function hasPrivateText(value) {
   if (typeof value !== 'string') return false
+  return hasPrivateNormalized(value.normalize('NFKC'))
+}
+
+export function hasPrivateNormalized(value) {
   // A literal closing tag is text in our views, not an absolute path.
   // Escaping for the HTML context still happens separately in snapshot().
-  const normalized = value.normalize('NFKC').replace(/<\/[a-z][\w:-]*\s*>/giu, '<tag>')
+  const normalized = value.includes('</') ? value.replace(/<\/[a-z][\w:-]*\s*>/giu, '<tag>') : value
+  // Only skip an expression if a character required by every branch is
+  // absent. Apply these guards after normalization, including fullwidth input.
   return /[\0\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u.test(normalized) ||
-    absolutePath.test(normalized) || assignedSecret.test(normalized) || keyMaterial.test(normalized) ||
-    commandSecret.test(normalized) || hostMark.test(normalized) || adjacent.test(normalized)
+    (/[\\/]/u.test(normalized) && (absolutePath.test(normalized) || adjacent.test(normalized))) ||
+    (/[:=为是]/u.test(normalized) && (assignedSecret.test(normalized) || hostMark.test(normalized))) ||
+    keyMaterial.test(normalized) || (normalized.includes('--') && commandSecret.test(normalized))
 }

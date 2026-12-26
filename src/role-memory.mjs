@@ -1,5 +1,5 @@
 import { types } from 'node:util'
-import { hasPrivateText } from './public-text.mjs'
+import { hasPrivateNormalized, hasPrivateText } from './public-text.mjs'
 
 const maxFile = 256 * 1024
 const maxEntries = 200
@@ -28,7 +28,7 @@ function record(value, fields) {
 }
 
 const fold = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim()
-const length = value => [...value].length
+const length = value => /[\ud800-\udbff]/.test(value) ? [...value].length : value.length
 const controls = /[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Cf}\u2028\u2029]/u
 const privateField = /(?:会话|线程|项目|用户|执行|运行|环境|任务)(?:编号|标识|[_ -]?id)\s*(?:[:=]|为|是)\s*\S|(?:session|auth|bearer|登录口令|登录密码)\s*[:=]\s*\S|(?:api[_ -]?key|access[_ -]?token|password|登录口令|登录密码)\s*\n\s*\S/iu
 
@@ -38,7 +38,8 @@ function clean(value, code) {
   if (typeof value !== 'string' || !value.isWellFormed()) fail(code)
   const lines = value.replace(/\r\n/g, '\n')
   const normalized = lines.normalize('NFKC')
-  if (!lines.trim() || controls.test(lines) || hasPrivateText(lines) || privateField.test(normalized) ||
+  if (!lines.trim() || controls.test(lines) || hasPrivateNormalized(normalized) ||
+      (/[:=为是\n]/u.test(normalized) && privateField.test(normalized)) ||
       /\.\.[\\/]|file:\/\/|:\/\/[^/\s:@]+:[^/\s@]+@/iu.test(normalized)) fail(code)
   return lines.trim()
 }
@@ -116,6 +117,35 @@ function serialize(entries) {
 
 export function encodeMemories(entries) {
   return serialize(checked(entries))
+}
+
+// Same structural and byte limits as a Markdown round trip. Return the
+// canonical entries so a migration needn't reparse a document it just wrote.
+export function validateImport(entries) {
+  const result = checked(entries)
+  serialize(result)
+  return result
+}
+
+// Both documents are validated before merging. Preserve original spelling,
+// order, per-key erasure checks and the same count/byte limits as remember().
+export function importMemories(document, incoming, checkKey) {
+  const entries = parseMemories(document)
+  const byKey = new Map(entries.map(item => [fold(item.key), item]))
+  let size = Buffer.byteLength(serialize(entries))
+  for (const item of parseMemories(incoming)) {
+    checkKey(item.key)
+    const existing = byKey.get(fold(item.key))
+    if (existing) {
+      if (existing.text !== item.text || existing.pinned !== item.pinned) fail('MEMORY_EXISTS')
+      continue
+    }
+    // Each input document already rejects duplicate normalized keys.
+    size += Buffer.byteLength(serialize([item])) + (entries.length ? 1 : 0)
+    if (entries.length >= maxEntries || size > maxFile) fail('MEMORY_LIMIT')
+    entries.push(item)
+  }
+  return serialize(entries)
 }
 
 export function editMemories(entries, change) {
@@ -239,8 +269,9 @@ function connected(text, at, step) {
 }
 
 function namesKey(text, key) {
-  if (length(key) < 2 || noise.has(key) || !/[a-z\d\p{Script=Han}]/u.test(key)) return false
-  for (let start = text.indexOf(key); start >= 0; start = text.indexOf(key, start + 1)) {
+  let start = text.indexOf(key)
+  if (start < 0 || length(key) < 2 || noise.has(key) || !/[a-z\d\p{Script=Han}]/u.test(key)) return false
+  for (; start >= 0; start = text.indexOf(key, start + 1)) {
     if (identifier.test(key[0]) && connected(text, start - 1, -1)) continue
     if (identifier.test(key.at(-1)) && connected(text, start + key.length, 1)) continue
     return true
@@ -248,62 +279,113 @@ function namesKey(text, key) {
   return false
 }
 
-function matchNote(item, index, text, tokens, needLatin) {
-  const key = fold(item.key)
-  const body = fold(item.text)
-  const titleWords = needLatin && new Set(splitWords(key).match(latin) ?? [])
-  const bodyWords = needLatin && new Set(splitWords(body).match(latin) ?? [])
-  const exact = text === key
-  const named = !exact && namesKey(text, key)
-  const title = [], content = []
-  for (const term of tokens) {
-    const han = /\p{Script=Han}/u.test(term)
-    if (han ? key.includes(term) : titleWords.has(term)) title.push(term)
-    else if (han ? body.includes(term) : bodyWords.has(term)) content.push(term)
-  }
-  const weight = (exact ? 16 : named ? 8 : 0) + title.length * 4 + content.length
-  const reasons = []
-  if (exact) reasons.push('键名完全匹配')
-  else if (named) reasons.push('提到完整键名')
-  else if (title.length) reasons.push('键名命中 ' + title.length + ' 个词')
-  if (content.length) reasons.push('正文命中 ' + content.length + ' 个词')
-  return { item, index, weight, title, content, reasons, direct: exact || named }
+function prepareRow(item, index) {
+  return { item, index, key: fold(item.key), body: fold(item.text), titleWords: null, bodyWords: null }
 }
 
-// Only already authorized, current, unambiguous entries belong here. Build
-// match evidence per call. No index, query or body survives the lookup.
-export function rankMemories(entries, query = '', options = {}) {
-  const { text, limit, budget, matchesOnly } = lookup(query, options)
-  const tokens = terms(splitWords(text), true)
-  const needLatin = tokens.some(term => /[a-z\d]/u.test(term))
-  const rows = checked(entries, 1000).map((item, index) => matchNote(item, index, text, tokens, needLatin))
+function matchNote(row, text, tokens, matchesOnly) {
+  const { item, index, key, body } = row
+  const exact = text === key
+  const named = !exact && namesKey(text, key)
+  const title = []
+  let content = 0, lastBodyTerm
+  for (const { term, han } of tokens) {
+    if (han) {
+      if (key.includes(term)) title.push(term)
+      else if (body.includes(term)) { content++; lastBodyTerm = term }
+    } else {
+      row.titleWords ??= new Set(splitWords(key).match(latin) ?? [])
+      if (row.titleWords.has(term)) title.push(term)
+      else {
+        row.bodyWords ??= new Set(splitWords(body).match(latin) ?? [])
+        if (row.bodyWords.has(term)) { content++; lastBodyTerm = term }
+      }
+    }
+  }
+  const weight = (exact ? 16 : named ? 8 : 0) + title.length * 4 + content
+  if (text && !weight && (matchesOnly || !item.pinned)) return null
+  return { item, index, weight, title, content, lastBodyTerm, exact, direct: exact || named }
+}
+
+function explain({ item, exact, direct, title, content, weight }) {
+  const reasons = []
+  if (exact) reasons.push('键名完全匹配')
+  else if (direct) reasons.push('提到完整键名')
+  else if (weight && title.length) reasons.push('键名命中 ' + title.length + ' 个词')
+  if (weight && content) reasons.push('正文命中 ' + content + ' 个词')
+  if (item.pinned) reasons.push('置顶')
+  return reasons.join('，') || '最近记录'
+}
+
+function queryTokens(text) {
+  return terms(splitWords(text), true).map(term => ({ term, han: /\p{Script=Han}/u.test(term) }))
+}
+
+function rank(prepared, { text, limit, budget, matchesOnly }, tokens = queryTokens(text)) {
+  const rows = []
+  const covered = new Set()
+  const named = new Set()
+  for (const entry of prepared) {
+    const row = matchNote(entry, text, tokens, matchesOnly)
+    if (!row) continue
+    rows.push(row)
+    if (row.title.length > 1) for (const t of row.title) covered.add(t)
+    if (row.direct) for (const t of row.title) named.add(t)
+  }
 
   // If a title matches a multi-word topic, don't also send entries that
   // only share one word (字幕顺序 vs. 导出顺序) or recombine terms from
   // explicitly named titles. Independent topics still qualify.
-  const covered = new Set(rows.flatMap(row => row.title.length > 1 ? row.title : []))
-  const named = new Set(rows.flatMap(row => row.direct ? row.title : []))
   const eligible = []
   for (const row of rows) {
     const { item, title, content, direct } = row
-    const partial = title.length + content.length === 1 && covered.has(title[0] ?? content[0])
-    const recombined = !content.length && title.length > 1 && title.every(term => named.has(term))
-    if (!direct && (partial || recombined)) {
-      row.weight = 0
-      row.reasons = []
-    }
+    const partial = title.length + content === 1 && covered.has(title[0] ?? row.lastBodyTerm)
+    const recombined = !content && title.length > 1 && title.every(term => named.has(term))
+    if (!direct && (partial || recombined)) row.weight = 0
     if (text && !row.weight && (matchesOnly || !item.pinned)) continue
-    if (item.pinned) row.reasons.push('置顶')
     eligible.push(row)
   }
   const hits = []
   let remaining = budget
-  for (const { item, weight, reasons } of eligible.sort(byRelevance)) {
+  for (const row of eligible.sort(byRelevance)) {
     if (hits.length === limit) break
+    const { item, weight } = row
     const size = length(item.key) + length(item.text)
     if (size > remaining) continue
     remaining -= size
-    hits.push({ entry: item, reason: reasons.join('，') || '最近记录', score: weight })
+    hits.push({ entry: { ...item }, reason: explain(row), score: weight })
   }
   return { hits, omitted: eligible.length - hits.length }
+}
+
+// An active preview can reuse the normalized fields of its own authorized
+// snapshot. Neither the query nor its results are retained between keystrokes.
+export function prepareRanking(entries, alternatives = []) {
+  const rows = checked(entries, 1000).map(prepareRow)
+  // Alternatives must be ranked individually. Combining them with ordinary
+  // records would change both topic disambiguation and the available budget.
+  const conflicts = alternatives.map(list => list.map(item => {
+    let single
+    return (params, tokens) => {
+      single ??= [prepareRow(entry(item), 0)]
+      return rank(single, params, tokens).hits.length > 0
+    }
+  }))
+  return (query = '', options = {}) => {
+    const params = lookup(query, options)
+    const tokens = queryTokens(params.text)
+    const result = rank(rows, params, tokens)
+    if (conflicts.length) {
+      result.matchedGroups = []
+      for (let i = 0; i < conflicts.length; i++) {
+        if (conflicts[i].some(matches => matches(params, tokens))) result.matchedGroups.push(i)
+      }
+    }
+    return result
+  }
+}
+
+export function rankMemories(entries, query = '', options = {}) {
+  const params = lookup(query, options)
+  return rank(checked(entries, 1000).map(prepareRow), params)
 }

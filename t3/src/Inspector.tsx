@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Brain, Check, Download, FileUp, Folder, Layers, Pencil, Pin, Plus, Trash2, X } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { commitArchive, linked, refreshArchive } from "./archive";
@@ -133,11 +133,12 @@ function Panel({ scope, role, vault, onVault, project, onClose, onEdit, seed, se
   const actionArea = useRef<HTMLDivElement>(null);
   const entries = vault.notes[role.id] ?? [];
   const at = useExpiryClock(entries);
-  const notes = entries.filter(note => !note.receivedFrom || !expired(note, at));
-  const shown = notes.filter(note => note.scope === layer).reverse()
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  const owned = notes.filter(note => !note.receivedFrom);
-  const projectKeys = new Set(notes.filter(n => n.scope === "project" && !expired(n, at)).map(n => memoryKeyId(n.key)));
+  const notes = useMemo(() => entries.filter(note => !note.receivedFrom || !expired(note, at)), [entries, at]);
+  const shown = useMemo(() => notes.filter(note => note.scope === layer).reverse()
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned)), [notes, layer]);
+  const owned = useMemo(() => notes.filter(note => !note.receivedFrom), [notes]);
+  const projectKeys = useMemo(() => new Set(notes.filter(n => n.scope === "project" && !expired(n, at))
+    .map(n => memoryKeyId(n.key))), [notes, at]);
   const original = editor?.kind === "candidate" ? editor.draft.original :
     editor?.kind === "delete" ? editor.note : undefined;
   const removed = original && !owned.some(n => n.scope === original.scope && memoryKeyId(n.key) === memoryKeyId(original.key));

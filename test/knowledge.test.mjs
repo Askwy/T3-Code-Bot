@@ -573,3 +573,33 @@ test('单层已满时，先移除明确遗忘的旧键再校验最终 200 条，
   assert.equal(result.notes.lan.at(-1).text, '新值')
   assert.equal(result.notes.lan.some(n => n.key === rows[0].key), false)
 })
+
+test('连续版本核对仍读到另一连接的更正、撤回与遗忘记录状态', async t => {
+  const { a, open, guard } = await setup(t)
+  const second = await open()
+  const before = revision(a)
+  assert.equal(revision(a), before)
+  const shared = apply(second, project)
+  assert.equal(revision(a), shared.revision)
+  assert.deepEqual(terms(view(a), 'ze'), [project.text])
+  const changed = apply(second, { ...project, op:'correct', text:'修订值', meta: { ...decision, recipients:[] }, confirmRecipients:false })
+  assert.equal(revision(a), changed.revision)
+  assert.deepEqual(terms(view(a), 'ze'), [])
+  const deleted = apply(second, { op:'forget', key })
+  assert.equal(revision(a), deleted.revision)
+  assert.equal(revision(a), deleted.revision)
+  const incomplete = new DatabaseSync(guard)
+  try { incomplete.exec("UPDATE epoch SET stamp='fixture'") } finally { incomplete.close() }
+  assert.throws(() => revision(a), /遗忘记录不一致/)
+})
+
+test('批量导入后段出现已遗忘的键时不写入前面的新条目', async t => {
+  const { a } = await setup(t)
+  apply(a, project)
+  const before = apply(a, { op:'forget', key })
+  const body = Array.from({length: 199}, (_, i) => ({key:'新增'+i,text:'测试正文'}))
+  const markdown = encodeMemories([...body,{key,text:'旧内容'}])
+  assert.throws(() => a.run({op:'apply',operationId:randomUUID(),expectedRevision:before.revision,
+    edit:{kind:'import',id:'lan',scope:'project',markdown}}),/遗忘/)
+  assert.deepEqual(view(a), before)
+})

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Bell, Bot, Check, ClipboardList, Columns2, Database, GripHorizontal, Maximize2, MessagesSquare, Minus, PanelLeft, PanelRight,
   Plus, Search, SquareArrowOutUpRight, UserRoundPlus, UsersRound, X } from "lucide-react";
 import { Avatar, PortraitSheet } from "./Avatar";
@@ -46,6 +46,12 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
   const [collapsed,collapse]=useState(false);
   const [drawer,inspect]=useState<Drawer|null>(null);
   const [targets]=useState<OneTurnTargets>(()=>new Map());
+  // Filtering roles and dragging the window should leave message actions
+  // stable. Bind an excerpt to the active destination only at click time.
+  const memoryActions=useMemo(()=>new Map(roles.map(({id})=>[id,(seed?:string,seedSource?:string)=>{
+    const next={roleId:id,...(seed && {seed,seedTarget:bindOneTurn(targets,id)}),...(seedSource&&{seedSource})};
+    inspect(current=>current?.roleId===id&&!seed?null:next);
+  }] as const)),[roles,targets]);
   const [editor,edit]=useState<Persona|null|false>(false);
   const [stale,warn]=useState(false);
   const [archive,showArchive]=useState(false);
@@ -279,11 +285,7 @@ export default function Workspace({place,layout,change,quote}:PanelProps) {
               notes={vault.notes[person.id]??[]} revision={vault.revision} focus={person.id===active.id}
               onFocus={()=>{if(active.id!==person.id)focus(person.id)}} quote={quote}
               targets={targets}
-              onMemory={(seed,seedSource)=>{
-                if(drawer?.roleId===person.id&&!seed)inspect(null);
-                else inspect({roleId:person.id,...(seed && {seed,seedTarget:bindOneTurn(targets,person.id)}),
-                  ...(seedSource&&{seedSource})});
-              }}
+              onMemory={memoryActions.get(person.id)!}
               onChoose={()=>{focus(person.id);pickList(true)}}
               onNative={()=>change(null)}
               onSplit={!split&&roles.length>1?()=>swap("split",person.id):undefined}

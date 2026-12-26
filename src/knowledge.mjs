@@ -1,6 +1,6 @@
 // One projection for the client and the bound archive. The editable body is
 // still the owner's Markdown. Grants point at that body, never at a copy.
-import { editMemories, encodeMemories, memoryKeyId, parseMemories, rankMemories, validateRoleText } from './role-memory.mjs'
+import { editMemories, encodeMemories, memoryKeyId, parseMemories, prepareRanking, rankMemories, validateRoleText } from './role-memory.mjs'
 
 function requireValue(condition, message = '请核对知识条目的类型、来源、范围与确认选项。') {
   if (!condition) throw Object.assign(new Error(message), { code: 'ROLE_KNOWLEDGE' })
@@ -239,10 +239,7 @@ export function changeKnowledge(state, place, id, scope, change, legacy = false,
   else delete docs[id]
 }
 
-// Search is rebuilt from the current view. No persistent search index,
-// request text or duplicate memory cache exists. Never rank expired values.
-export function recallPlan(notes, query = '', options = {}) {
-  const { choices = {}, once, limit = 8, budget = 1800, matchesOnly = false, now = Date.now() } = options
+function groupNotes(notes, now) {
   const groups = new Map()
   const activeNotes = notes.filter(n => active(n, now))
   for (const scope of layers) for (const note of activeNotes) {
@@ -252,6 +249,67 @@ export function recallPlan(notes, query = '', options = {}) {
     if (!list) groups.set(key, [note])
     else if (scope === 'project' && !list.some(item => item.text === note.text)) list.push(note)
   }
+  return groups
+}
+
+// Scope this work to the mounted room. A one-shot selection or manual
+// conflict resolution always follows the fresh path. Never cache decisions.
+export function prepareRecall(notes) {
+  let stamp, search, since, until
+  function valid(now) {
+    if (!stamp || now < since || now >= until || notes.length !== stamp.length) return false
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i], s = stamp[i]
+      if (n !== s.note || n.masked !== s.masked || n.meta?.expiresAt !== s.expiry || n.scope !== s.scope ||
+          (s.active && (n.key !== s.key || n.text !== s.text || n.pinned !== s.pinned))) return false
+    }
+    return true
+  }
+  function rebuild(now) {
+    stamp = search = undefined
+    const groups = groupNotes(notes, now)
+    const visible = new Map()
+    const alternatives = []
+    for (const [key, list] of groups) {
+      if (list.length > 1) alternatives.push({ key, list })
+      else visible.set(list[0].key.trim(), list[0])
+    }
+    const rank = prepareRanking([...visible.values()].map(plain), alternatives.map(({ list }) => list.map(plain)))
+    since = now
+    until = Infinity
+    stamp = notes.map(note => {
+      const expiry = note.meta?.expiresAt
+      const isActive = active(note, now)
+      if (isActive && expiry) until = Math.min(until, Date.parse(expiry))
+      return { note, expiry, scope: note.scope, masked: note.masked, active: isActive, ...(isActive && plain(note)) }
+    })
+    search = query => {
+      const ranked = rank(query)
+      const conflicts = (ranked.matchedGroups ?? []).map(i => {
+        const { key, list } = alternatives[i]
+        return { key, choices: list.slice() }
+      })
+      return projectRanking(visible, ranked, [], conflicts, 0)
+    }
+  }
+  return (query = '') => {
+    const now = Date.now()
+    if (!valid(now)) rebuild(now)
+    return search(query)
+  }
+}
+
+function projectRanking(visible, result, hits, conflicts, omitted) {
+  // Groups have already been resolved by normalized id. Ranking returns the
+  // exact trimmed spelling from the selected record; never re-resolve aliases.
+  for (const { entry, reason } of result.hits) hits.push({ note: visible.get(entry.key), reason })
+  return { hits, conflicts, omitted: result.omitted + omitted }
+}
+
+// For sends, always check the current view and current authorization.
+export function recallPlan(notes, query = '', options = {}) {
+  const { choices = {}, once, limit = 8, budget = 1800, matchesOnly = false, now = Date.now() } = options
+  const groups = groupNotes(notes, now)
   const hits = []
   const conflicts = []
   let remaining = budget, omitted = 0
@@ -285,10 +343,9 @@ export function recallPlan(notes, query = '', options = {}) {
       }
       continue
     }
-    visible.set(key, note)
+    visible.set(note.key.trim(), note)
   }
   const result = rankMemories([...visible.values()].map(plain), query,
     { limit: limit - hits.length, budget: remaining, matchesOnly })
-  for (const { entry, reason } of result.hits) hits.push({ note: visible.get(memoryKeyId(entry.key)), reason })
-  return { hits, conflicts, omitted: result.omitted + omitted }
+  return projectRanking(visible, result, hits, conflicts, omitted)
 }

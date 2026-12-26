@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { editMemories, memoryKeyId, validateRoleText } from "./core/role-memory.mjs";
 import type { KnowledgeChange, MemoryNote, NoteMeta, Persona, Vault } from "./storage";
 
@@ -112,7 +112,9 @@ export function KnowledgeEditor({ role, project, candidate, vault, onMerge, onSa
   const needsReview = kind === "experience" && (team || shared);
   const stale = revision !== vault.revision;
   const normalized = key.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
-  const titles = (vault.notes[role.id] ?? []).filter(n => memoryKeyId(n.key) === normalized);
+  const entries = vault.notes[role.id];
+  const titles = useMemo(() => (entries ?? []).filter(n => memoryKeyId(n.key) === normalized),
+    [entries, normalized]);
   const current = titles.find(n => !n.receivedFrom && n.scope === scope);
   const other = titles.find(n => !n.receivedFrom && n.scope !== scope && !n.masked && !expired(n));
   const incoming = titles.filter(n => n.receivedFrom && !expired(n));

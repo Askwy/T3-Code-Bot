@@ -1,6 +1,6 @@
 // One SQLite writer for a user's environment. Only the scoped view crosses
 // the bridge. Project ids are bound to canonical roots at first write.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import path from 'node:path'
@@ -9,7 +9,7 @@ import { fail, fields, fingerprint, identifier, sidecar, taskHomePath, taskPathS
 import { contains, folder, pathKey } from './workspace.mjs'
 import { changeKnowledge, checkSharedCapacity, importMetadata, knowledgeView, portableNotes, retireKnowledge } from './knowledge.mjs'
 import { archiveScope, maxPacket } from './archive-wire.mjs'
-import { editMemories, encodeMemories, memoryKeyId, parseMemories, validateRoleText } from './role-memory.mjs'
+import { importMemories, encodeMemories, memoryKeyId, parseMemories, validateImport, validateRoleText } from './role-memory.mjs'
 
 function requireValue(ok, message = '请核对档案操作、范围和字段。') {
   if (!ok) fail('ROLE_ARCHIVE', message)
@@ -46,9 +46,9 @@ function notesFor(state, key, layer) {
   requireValue(layers.includes(layer))
   return layer === 'shared' ? state.shared : (state.projects[key] ??= {})
 }
-function snapshot(state, key) {
+function snapshot(state, key, now = Date.now()) {
   for (const role of state.roles) roleId(role.id)
-  const notes = knowledgeView(state, key, Date.now(), fingerprint)
+  const notes = knowledgeView(state, key, now, fingerprint)
   const view = { archiveId: state.archiveId, sourceScope: key, roles: state.roles.map(role => ({ ...role })), notes, revision: fingerprint([key, state.revision]) }
   requireValue(Buffer.byteLength(JSON.stringify(view)) <= maxPacket - 2048, '档案视图过大，请减少分享范围。')
   return view
@@ -102,15 +102,12 @@ function change(state, key, edit) {
     return
   }
   const docs = notesFor(state, key, edit.scope)
-  let entries = parseMemories(docs[id] ?? '')
   fields(edit, ['kind', 'id', 'scope', 'markdown'])
   requireValue(edit.kind === 'import')
-  for (const note of parseMemories(edit.markdown)) {
-    requireValue(!forgotten(state, key, edit.scope, id, note.key),
+  const text = importMemories(docs[id] ?? '', edit.markdown, name => {
+    requireValue(!forgotten(state, key, edit.scope, id, name),
       '导入内容包含已遗忘的键。如需恢复，请单独添加该条。')
-    entries = editMemories(entries, { op: 'remember', ...note })
-  }
-  const text = encodeMemories(entries)
+  })
   if (text) docs[id] = text
   else delete docs[id]
 }
@@ -181,9 +178,9 @@ function migrationFallbacks(state, key, projects) {
   return fallbacks
 }
 
-function merge(state, key, data, choices = {}, pending = []) {
+function merge(state, key, before, data, choices = {}, pending = []) {
   fields(data, ['roles', 'notes', 'revision', 'archiveId', 'sourceScope', 'erasures'])
-  const own = portableNotes(knowledgeView(state, key, Date.now(), fingerprint))
+  const own = portableNotes(before.notes)
   requireValue(data.sourceScope === undefined || data.sourceScope === key, '备份来源与目标项目不匹配。')
   requireValue(data.archiveId === undefined || data.archiveId === state.archiveId, '备份属于另一份档案。')
   requireValue(Array.isArray(data.roles) && data.roles.length && data.notes && !Array.isArray(data.notes))
@@ -229,14 +226,28 @@ function merge(state, key, data, choices = {}, pending = []) {
     }
     for (const layer of layers) {
       const docs = notesFor(state, key, layer)
-      const current = parseMemories(docs[id] ?? '')
+      const priorEntries = (own[id] ?? []).filter(n => n.scope === layer)
+      const current = pending.length ? parseMemories(docs[id] ?? '') :
+        priorEntries.map(({ key, text, pinned }) => ({ key, text, pinned }))
       const originals = items.filter(n => n.scope === layer)
-      const incoming = parseMemories(encodeMemories(originals.map(({ key, text, pinned }) => ({ key, text, pinned }))))
+      const incoming = validateImport(originals.map(({ key, text, pinned }) => ({ key, text, pinned })))
+      // Track the first position just as findIndex did. A renamed conflict
+      // can introduce a key that appears later in this same incoming batch.
+      const positions = new Map(current.map((n,i) => [memoryKeyId(n.key), i]))
+      const priorByKey = new Map(priorEntries.map(n => [memoryKeyId(n.key), n]))
+      let dirty = false
+      const append = item => {
+        const name = memoryKeyId(item.key)
+        if (!positions.has(name)) positions.set(name, current.length)
+        current.push(item)
+        dirty = true
+      }
       for (const [offset, item] of incoming.entries()) {
         const original = originals[offset]
         const restore = prior => importMetadata(state, key, id, { ...original, ...item }, prior)
-        const at = current.findIndex(n => memoryKeyId(n.key) === memoryKeyId(item.key))
-        if (at < 0) {
+        const normalized = memoryKeyId(item.key)
+        const at = positions.get(normalized)
+        if (at === undefined) {
           const marker = deletionKey(key, layer, id, item.key)
           if (forgotten(state, key, layer, id, item.key) === 'permanent') {
             const decision = resolve('erased', role, layer, null, { key: item.key, text: '永久遗忘，不从备份恢复' })
@@ -251,11 +262,11 @@ function merge(state, key, data, choices = {}, pending = []) {
           }
           requireValue(!forgotten(state, key, layer, id, item.key))
           restore()
-          current.push(item); added++; continue
+          append(item); added++; continue
         }
-        const prior = own[id]?.find(n => n.scope === layer && memoryKeyId(n.key) === memoryKeyId(item.key)) ?? current[at]
+        const prior = priorByKey.get(normalized) ?? current[at]
         if (prior.text === item.text && prior.pinned === item.pinned &&
-            fingerprint(prior.meta ?? null) === fingerprint(original.meta ?? null) &&
+            ((prior.meta == null && original.meta == null) || fingerprint(prior.meta ?? null) === fingerprint(original.meta ?? null)) &&
             (!data.archiveId || !!prior.masked === !!original.masked)) {
           // Another project may already have migrated this shared body.
           // Add only a stricter local mask. A backup with a changed mask
@@ -271,14 +282,15 @@ function merge(state, key, data, choices = {}, pending = []) {
           if (!original.meta) changeKnowledge(state, key, id, layer, { ...item, op: 'correct' }, true)
           restore(prior)
           current[at] = item
+          dirty = true
         } else if (pick?.rename) {
           requireValue(!forgotten(state, key, layer, id, pick.rename))
           item.key = pick.rename
           restore()
-          current.push(item)
+          append(item)
         }
       }
-      if (current.length && !conflicts.length) docs[id] = encodeMemories(current)
+      if (dirty && current.length && !conflicts.length) docs[id] = encodeMemories(current)
     }
   }
   const fallbacks = conflicts.length ? [] : migrationFallbacks(state, key, removed)
@@ -392,21 +404,35 @@ export async function openArchive({ environmentId, projectId, root, home }) {
     return version === 2 ? 'archive_v2' : 'archive'
   }
   const save = state => db.prepare('UPDATE ' + table() + ' SET body=? WHERE id=1').run(JSON.stringify(state))
+  let lastCheck
   const read = () => {
-    const state = JSON.parse(db.prepare('SELECT body FROM ' + table() + ' WHERE id=1').get().body)
+    const body = db.prepare('SELECT body FROM ' + table() + ' WHERE id=1').get().body
+    const state = JSON.parse(body)
     checkEpoch(db, state)
-    return state
+    return { state, body }
   }
   function perform(msg) {
     requireValue(pathKey(folder(root)) === rootKey, '项目目录已变化。')
     const mapping = db.prepare('SELECT scope FROM roots WHERE project=?').get(projectRef)
     requireValue(!mapping || mapping.scope === key, '项目目录与已登记的位置不一致，已保留旧数据。')
-    const state = read()
+    const { state, body } = read()
     if (!state.archiveId) {
       state.archiveId = randomUUID()
       save(state)
     }
     state.forgotten ??= {}
+    if (msg.op === 'check') {
+      fields(msg, ['op'])
+      // Still read and check both databases under the lock. Reuse only a
+      // successful revision for this connection and this exact document.
+      // Time moving forward can only remove grants, never enlarge the view.
+      const hash = createHash('sha256').update(body, 'utf16le').digest('hex')
+      const now = Date.now()
+      if (hash !== lastCheck?.hash || now < lastCheck.at) {
+        lastCheck = { hash, at: now, revision: snapshot(state, key, now).revision }
+      }
+      return { revision: lastCheck.revision }
+    }
     const before = snapshot(state, key)
     if (msg.op === 'bind') {
       fields(msg, ['op', 'expectedRevision'])
@@ -415,12 +441,11 @@ export async function openArchive({ environmentId, projectId, root, home }) {
       return before
     }
     if (msg.op === 'read') { fields(msg, ['op']); return before }
-    if (msg.op === 'check') { fields(msg, ['op']); return { revision: before.revision } }
     if (msg.op === 'preview') {
       fields(msg, ['op', 'data', 'choices'])
       const globals = globalContent(state)
       const pending = []
-      const plan = merge(state, key, msg.data, msg.choices, pending)
+      const plan = merge(state, key, before, msg.data, msg.choices, pending)
       if (!plan.conflicts.length) {
         if (pending.length) state.erasure = randomUUID()
         checkedView(state, key, globals)
@@ -442,7 +467,7 @@ export async function openArchive({ environmentId, projectId, root, home }) {
     const globals = globalContent(state)
     if (msg.op === 'merge') {
       requireValue(!msg.data?.erasures?.length || msg.confirmErasures === true, '请确认迁入遗忘标记并清理对应的受管备份。')
-      const plan = merge(state, key, msg.data, msg.choices, pending)
+      const plan = merge(state, key, before, msg.data, msg.choices, pending)
       requireValue(plan.conflicts.length === 0, '先逐项处理迁移冲突。')
       const backup = { ...before, notes: portableNotes(before.notes) }
       db.prepare('INSERT INTO backups VALUES(?,?,?)').run(id, key, JSON.stringify(backup))
