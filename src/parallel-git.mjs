@@ -14,14 +14,22 @@ function requireValid(ok, message = '并行任务的身份、范围或完整提�
   if (!ok) throw new Error(message)
 }
 
-function git(cwd, args, allowOne = false) {
+export function gitEnvironment() {
   // In particular, never inherit an enclosing Git process's repository or index.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)))
   env.GIT_TERMINAL_PROMPT = '0'
-  const result = spawnSync('git', [
+  return env
+}
+
+export const gitFlags = [
     '--no-optional-locks', '--no-replace-objects', '--no-lazy-fetch',
-    '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args,
-  ], { cwd, env, windowsHide: true, timeout: 8000, maxBuffer: 8 * 1024 * 1024 })
+    '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+    '-c', 'submodule.recurse=false', '-c', 'core.untrackedCache=false',
+]
+
+export function git(cwd, args, allowOne = false, input) {
+  const result = spawnSync('git', [...gitFlags, ...args],
+    { cwd, env: gitEnvironment(), input, windowsHide: true, timeout: 8000, maxBuffer: 8 * 1024 * 1024 })
   requireValid(!result.error && (result.status === 0 || (allowOne && result.status === 1)),
     '无法核对 Git 仓库、提交或预合并结果，请检查本机 Git 和工作区。')
   return { ok: result.status === 0, text: new TextDecoder('utf-8', { fatal: true }).decode(result.stdout) }
@@ -40,7 +48,7 @@ function directory(root) {
   return dir
 }
 
-function repository(root) {
+export function repository(root) {
   const dir = directory(root)
   const [top, common, admin, head] = git(dir, ['rev-parse', '--path-format=absolute',
     '--show-toplevel', '--git-common-dir', '--absolute-git-dir', '--verify', 'HEAD^{commit}']).text.trimEnd().split(/\r?\n/)
@@ -76,13 +84,13 @@ export function checkoutIdentity(root, worktree) {
   return { identity, head: repo.head }
 }
 
-function safeName(name) {
+export function safeName(name) {
   requireValid(normalizePaths([name])[0] === name && !/(^|\/)(?:\.git|git~1)(\/|$)/i.test(name),
     '成果包含不安全的 Git 路径。')
   return name
 }
 
-function checkPath(root, name) {
+export function checkPath(root, name) {
   let target = root
   for (const part of name.split('/')) {
     target = path.join(target, part)
@@ -108,7 +116,7 @@ function diff(dir, base, target) {
   return files
 }
 
-function checkClean({ dir, admin, worker }, report) {
+export function checkClean({ dir, admin, worker }, report) {
   if (['index.lock', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-apply', 'rebase-merge']
     .some(name => fs.existsSync(path.join(admin, name)))) {
     report('busy', '', [worker], '工作区仍有未结束的 Git 操作。')
@@ -206,6 +214,14 @@ export function inspectIntegration(root, { base, jobs } = {}) {
   }
   const ready = conflicts.length === 0
   return { ready, base, tree: ready ? tree : null, files: planned, changes, conflicts }
+}
+
+export function previewBaseMatches(root, base) {
+  const repo = repository(root)
+  if (repo.head !== base) return false
+  let clean = true
+  checkClean(repo, () => { clean = false })
+  return clean && gitBaseline(root) === base
 }
 
 export function matchesIntegration(root, tree, base) {

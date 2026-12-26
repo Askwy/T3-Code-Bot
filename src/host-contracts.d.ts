@@ -1,5 +1,5 @@
 import type { Access, Capabilities, HostSelection, ModelRef, Option, T3Snapshot } from './contracts.js'
-import type { DeliveryCheck, RequestState, TaskAttempt } from './task-contracts.js'
+import type { DeliveryCheck, PendingMerge, RequestState, TaskAttempt } from './task-contracts.js'
 
 export type ParallelJob = { step: string; writes: string[]; model: ModelRef; after: string[] }
 export type ParallelPlan = { base: string; integrator: string; read: 'project'; jobs: ParallelJob[] }
@@ -22,6 +22,10 @@ type MergePreview = { ready: boolean; base: string; tree: string | null; files: 
   changes: Array<{ id: string; worker: string; commit: string; files: string[] }>
   conflicts: Array<{ kind: string; path: string; workers: string[]; message: string }> }
 
+export type MergeApproval = {
+  approved: true; stopped: true; operationId: string; previewId: string; revision: number
+  branch: string; base: string; tree: string
+}
 export type HostRoute = 'delegate' | 'thread'
 export type RuntimeMode = 'approval-required' | 'auto-accept-edits' | 'auto' | 'full-access'
 type Binding<R extends HostRoute> = { route: R; environmentId: string; projectId: string; threadId: string }
@@ -37,6 +41,7 @@ export type HostPolicy<R extends HostRoute = HostRoute> = Binding<R> & {
   maxCalls: number
   maxReviewRounds: number
   maxConcurrentChildren: number
+  merge?: MergeApproval
   parallel?: ParallelPlan
   results?: WorkspaceResult[]
   warn?: Partial<Record<'project' | 'implement' | 'review', UsageLimits>>
@@ -104,11 +109,21 @@ export type ThreadObservation = {
   }>
 }
 
+export type ChildObservation = {
+  thread: { threadId: string; projectId: string; relationshipToParent: 'subagent'; parentThreadId: string
+    model: string; providerInstanceId: string; archived: false; settled: boolean; status: JobState | 'preparing'
+    runCount: number; latestRunId: string; activeRunId: string | null; pendingRequestCount: number
+    worktreePath: string | null; [metadata: string]: unknown }
+  recentRuns: Array<{ runId: string; ordinal: number; model: string; providerInstanceId: string
+    executedModel?: string | null; status: JobState | 'preparing'; [metadata: string]: unknown }>
+}
 type DispatchLink = { dispatchId: string }
 export type HostInputs = {
   'host.dispatch': { step: string; attempt: number; role: 'implement' | 'review'; artifact: string; brief: string }
   'host.integrate': Record<string, never>
-  'host.accept': { previewId: string; tree: string }
+  'host.merge': { previewId: string; tree: string }
+  'host.abortMerge': { mergeId: string; stopped: true; checked: string }
+  'host.accept': { previewId: string; tree: string; mergeId?: string }
   'host.usage': DispatchLink & { meter: Meter }
   'host.bind': DispatchLink & { clientRequestId: string }
   'host.observe': DispatchLink
@@ -144,7 +159,7 @@ export type HostEnvelope<K extends HostOp = HostOp, R extends HostRoute = HostRo
       : P extends 'host.switch' | 'host.verify'
         ? { destination: HostDestination & { capabilities: Catalog }; snapshot?: never; receipt?: never }
         : { snapshot?: never; destination?: never } & (P extends keyof Observation<R>
-          ? { receipt: Observation<R>[P]; meter?: P extends 'host.bind' | 'host.observe' ? Meter : never } : { receipt?: never })
+          ? { receipt: Observation<R>[P]; child?: P extends 'host.bind' | 'host.observe' ? R extends 'delegate' ? ChildObservation : never : never; meter?: P extends 'host.bind' | 'host.observe' ? Meter : never } : { receipt?: never })
   )
 }[K]
 
@@ -163,7 +178,7 @@ type Extensible<T extends string> = T | (string & {})
 type VerificationState = 'confirmed' | 'unverified' | 'mismatch'
 export type HostVerification = Extensible<VerificationState>
 export type HostNext = Extensible<'dispatch' | 'wait' | 'verify' | 'settled' | 'recover' | 'cancel_pending' |
-  'configure' | 'unchanged' | 'resume' | 'merge' | 'resolve' | 'retest' | 'verify_effect' | 'verify_stopped' | 'verify_model'>
+  'configure' | 'unchanged' | 'resume' | 'merge' | 'resolve' | 'retest' | 'merge_pending' | 'plan' | 'preview' | 'verify_effect' | 'verify_stopped' | 'verify_model'>
 export type SwitchPlan = {
   state: 'ready' | 'unchanged' | 'wait'; timing: 'none' | 'after_idle' | 'next_turn'; code: string; reason: string
   requestId: string; revision: number; artifact: string; environmentId: string; threadId: string
@@ -178,12 +193,14 @@ export type SwitchSettlement = { state: 'resolved'; code: 'SWITCH_RESOLVED'; rea
 type Recorded = { validatedTree?: string; checkout?: Checkout; meter?: Omit<Meter, 'taskId' | 'runId'>; attempt: TaskAttempt; hostRunId?: string | null; verification: HostVerification; reason: string }
 type HostResults<R extends HostRoute> = {
   'host.dispatch': {
-    workspace?: WorkspaceGrant; validatedTree?: string; warnings: UsageWarning[]
+    workspace?: WorkspaceGrant; requireChild?: true; validatedTree?: string; warnings: UsageWarning[]
     attempt: TaskAttempt; clientRequestId: string; binding: Binding<R>
     before: R extends 'thread' ? { runCount: number; latestRunId: string | null } : null
   }
-  'host.integrate': { preview: MergePreview; integrator: string; projectId: string; environmentId: string; workspaces: Array<{ step: string; location: string }> }
-  'host.accept': { tree: string; base: string; artifact: string; previewId: string }
+  'host.merge': { merge: Omit<PendingMerge, 'revision' | 'mergeId'>; artifact?: string }
+  'host.abortMerge': { mergeId: string }
+  'host.integrate': { preview: MergePreview; target: PendingMerge['target'] | null; sourceArtifact: string; planId: string; integrator: string; projectId: string; environmentId: string; workspaces: Array<{ step: string; location: string }> }
+  'host.accept': { tree: string; base: string; artifact: string; previewId: string; target: PendingMerge['target'] | null; commit: string; mergeId?: string; merged?: PendingMerge }
   'host.usage': { attemptId: string; meter: Omit<Meter, 'taskId' | 'runId'> }
   'host.bind': Recorded
   'host.observe': Recorded
@@ -204,12 +221,17 @@ type Effect<P extends HostOp, R extends HostRoute> =
   : P extends 'host.settle' ? Passive & { next: 'settled' }
   : Passive
 
+export type PlanOnly = ParallelPlan & {
+  requestId: string; mayDispatch: false; action: null; next: 'plan'; issue: 'ISOLATION_UNAVAILABLE'
+  budget: { calls: number; concurrency: number; reviews: number; unsupportedHardLimit: boolean }
+}
+
 /** 重放不能再次触发任何宿主动作。mayDispatch 只表示派工许可，取消与配置另看 action。 */
 export type HostReceipt<K extends HostOp = HostOp, R extends HostRoute = HostRoute> = {
   [P in K]: HostResults<R>[P] & {
     v: 1; op: P; requestId: string; operationId: string; revision: number; state: RequestState; mine: boolean
   } & ({ reused: true; appliedRevision?: number } & Passive | { reused: false } & Effect<P, R>)
-}[K]
+}[K] | ('host.dispatch' extends K ? PlanOnly : never)
 
 export type HostRecovery = {
   requestId: string; revision: number; state: RequestState; artifact: string | null
@@ -217,7 +239,8 @@ export type HostRecovery = {
   usage: UsageReport
   quality: Array<{ artifact: string; current: boolean; delivered: DeliveryCheck['items'] | null; failed: string[]
     retests: number; uncovered: string[]; evidence: string[] }>
-  integration: null | { id: string; op: 'host.integrate' | 'host.accept'; data: HostResults<HostRoute>['host.integrate' | 'host.accept'] }
+  pendingMerge: PendingMerge | null
+  integration: null | { id: string; op: 'host.integrate' | 'host.accept' | 'host.merge' | 'host.abortMerge'; data: HostResults<HostRoute>['host.integrate' | 'host.accept' | 'host.merge' | 'host.abortMerge'] }
   attempts: Array<Pick<TaskAttempt, 'taskId' | 'workerId' | 'state' | 'requested' | 'actual' | 'artifact'> & {
     workspace?: WorkspaceGrant; checkout?: Checkout | null; updated: string
     dispatchId: string; attemptId: string; route: HostRoute; clientRequestId: string; hostRunId?: string | null

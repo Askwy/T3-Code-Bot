@@ -292,6 +292,13 @@ test('完整终态可直接关联，回调修改外部引用不能改写原任�
     f.policy.threadId = 'changed-after-commit'
     f.dispatch.message.operationId = 'changed-after-commit'
     return { ...f.final, summary: '机密' }
+  }, t3_thread_read({ threadId }) {
+    const { childRunId, providerInstanceId, model } = f.final
+    return { thread: { threadId, parentThreadId: f.ctx.owner, projectId: f.policy.projectId,
+      relationshipToParent: 'subagent', providerInstanceId, model, worktreePath: null, archived: false,
+      settled: true, status: 'completed', pendingRequestCount: 0, runCount: 1,
+      latestRunId: childRunId, activeRunId: null },
+    recentRuns: [{ runId: childRunId, ordinal: 1, status: 'completed', providerInstanceId, model, executedModel: model }] }
   } })
   assert.equal(result.receipt.attemptState, 'succeeded')
   assert.equal(result.receipt.verification, 'confirmed')
@@ -434,4 +441,25 @@ test('配置写入回执不是独立读回，切换后须等待主控重新核�
   const verified = f.record({ destination, message: f.message('host.verify', 'verify', { planId: 'switch-ready' }) })
   assert.equal(verified.check.state, 'confirmed')
   redacted(f, ready)
+})
+
+test('共享委派缺少模型、实际执行者或线程核实时，成功和停止终态均不能结算', async t => {
+  for (const status of ['completed', 'cancelled', 'failed']) {
+    for (const invalid of [{ model: null }, { childThreadId: null }, { childRunId: null }, {}]) {
+      const f = fixture(t)
+      const result = await f.execute(f.dispatch, { delegate_task: () => ({
+        ...f.final, status, latestTerminalStatus: status, ...invalid,
+      }) })
+      assert.equal(result.receipt.attemptState, 'unknown')
+      assert.equal(f.recover().attempts[0].next, 'verify_effect')
+    }
+  }
+})
+
+test('共享委派首次回执缺失后续线程核实时，原始回执不得单独关闭执行', async t => {
+  const f = fixture(t)
+  await f.execute(f.dispatch, { delegate_task: () => f.ack })
+  assert.throws(() => f.record({ message: f.message('host.observe', 'end', { dispatchId: 'send' }), receipt: f.final }),
+    { code: 'T3_METADATA_INVALID' })
+  assert.equal(f.status().attempts[0].state, 'running')
 })

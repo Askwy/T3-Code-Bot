@@ -4,12 +4,16 @@ import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { attestWorkspace, verifyCheckout } from '../src/worktree-approval.mjs'
+import { executeWithHost, observeWithHost } from '../src/host-driver.mjs'
+import { prepareCommit, mergeTarget } from '../src/merge-git.mjs'
+import { boardTasks } from '../src/board-view.mjs'
 import { budgetWarnings, summarizeUsage } from '../src/usage.mjs'
 import { identify } from '../src/projects.mjs'
 import { openStore, write as writeDb } from '../src/store.mjs'
 import { installTaskSchema } from '../src/task-store.mjs'
 import { runTask } from '../src/tasks.mjs'
-import { previewParallel, recoverHost, runHost } from '../src/host.mjs'
+import { mergeWithHost, previewParallel, recoverHost, runHost } from '../src/host.mjs'
 import { gitBaseline, inspectIntegration, matchesIntegration } from '../src/parallel-git.mjs'
 
 function git(cwd, ...args) {
@@ -201,7 +205,26 @@ function parallelFixture(t) {
   sample.destination.project.workspaceRoot = root
   const status = () => task({ v: 1, requestId, op: 'request.status' })
   const msg = (op, operationId, input) => ({ v: 1, op, operationId, input, requestId, expectedRevision: status().revision })
-  const host = (op, id, input, rest) => runHost(db, ctx, policy, { message: msg(op, id, input), ...rest })
+  const host = (op, id, input, rest) => {
+    const message = msg(op, id, input)
+    if (op === 'host.dispatch') {
+      const current = { attached: false, branch: 'main', projectWorkspaceRoot: root, worktreePath: null }
+      const list = { isRepo: true, isAtRepositoryRoot: true, refs: [{ name: 'main', current: true, worktreePath: root }] }
+      const target = verifyCheckout(ctx, current, list)
+      rest.destination.worktree = attestWorkspace(ctx, policy, message, current, list, target, rest.destination.worktree)
+    }
+    if (['host.bind','host.observe'].includes(op) && rest?.receipt?.worktreePath) {
+      const r = rest.receipt
+      const live = r.status === 'starting'
+      rest.child = { thread: { threadId: r.childThreadId, projectId: policy.projectId, parentThreadId: ctx.owner,
+        relationshipToParent: 'subagent', archived: false, runCount: 1, status: r.status, settled: !live,
+        latestRunId: r.childRunId, activeRunId: live ? r.childRunId : null, pendingRequestCount: 0,
+        model: r.model, providerInstanceId: r.providerInstanceId, worktreePath: r.worktreePath },
+      recentRuns: [{ runId: r.childRunId, ordinal: 1, status: r.status, model: r.model,
+        executedModel: r.executedModel, providerInstanceId: r.providerInstanceId }] }
+    }
+    return runHost(db, ctx, policy, { message, ...rest })
+  }
   function dispatch(i, enforced = true) {
     const { step, writes } = jobs[i]
     return host('host.dispatch', 'job' + i, { step, attempt: 1, artifact: status().artifact, role: 'implement',
@@ -235,14 +258,15 @@ function parallelFixture(t) {
   const check = () => task({ v: 1, requestId, op: 'delivery.check' }).delivery
   const evidence = (id, exitCode = 0, extra = {}) => task(msg('evidence.add', id, { kind: 'tool', criterion: '公共组件',
     artifact: status().artifact, summary: '运行本机检查', command: 'node --test', location: 'checks/' + id, exitCode, ...extra }))
-  return { root, db, ctx, requestId, make, policy, dispatch, bind, status, observe, check, evidence, host, msg, reply,
+  const board = () => boardTasks(db, ctx).find(r => r.id === requestId)
+  return { root, db, ctx, sample, dirs, board, requestId, make, policy, dispatch, bind, status, observe, check, evidence, host, msg, reply,
     recover: () => recoverHost(db, ctx, requestId), task }
 }
 
 test('W02 · 独立任务预检、手工合并、再验收，旧证据和失败重测都不能提前交付', t => {
   const { root, db, ctx, requestId, recover, make, policy, dispatch, bind, status, observe, check, evidence, host, task, msg } = parallelFixture(t)
   assert.equal(previewParallel(db, ctx, policy, requestId).mayDispatch, false)
-  assert.throws(() => dispatch(0, false), { code: 'PARALLEL_BLOCKED' })
+  assert.equal(dispatch(0, false).next, 'plan')
   const second = policy.parallel.jobs[1]
   second.after.push('step0')
   assert.throws(() => dispatch(1), { code: 'PARALLEL_BLOCKED' })
@@ -278,6 +302,9 @@ test('W02 · 独立任务预检、手工合并、再验收，旧证据和失败�
   assert.throws(accept, /目录树/)
   for (const { commit } of policy.results) git(root, 'merge', '--no-edit', '--no-ff', commit)
   evidence('before-accept')
+  git(root, 'switch', '-c', 'same-tree')
+  assert.throws(accept, { code: 'PARALLEL_BLOCKED' })
+  git(root, 'switch', 'main')
   policy.environmentId = 'other'
   assert.throws(accept, { code: 'PARALLEL_BLOCKED' })
   policy.environmentId = 'demo'
@@ -377,7 +404,8 @@ test('W01 · 身份缺失的回执不能固化工作树，越界实改返回冲�
   host('host.bind', 'attach', { dispatchId: 'job0', clientRequestId: grant.clientRequestId }, { receipt: withoutPath })
   const invalid = { ...receipt, taskId: 'unknown' }
   delete invalid.providerInstanceId
-  host('host.observe', 'unverified', { dispatchId: 'job0' }, { receipt: invalid })
+  assert.throws(() => host('host.observe', 'unverified', { dispatchId: 'job0' }, { receipt: invalid }),
+    { code: 'T3_METADATA_INVALID' })
   assert.equal(recover().attempts[0].checkout, null)
   host('host.observe', 'verified', { dispatchId: 'job0' }, { receipt })
   assert.ok(recover().attempts[0].checkout.location)
@@ -440,7 +468,14 @@ test('W04 · 同一回合只记一次，硬限额禁止派工，实报、估算�
   bind(0)
   const grant = bind(1)
   assert.ok(grant.warnings.some(w => w.scope === 'project' && w.key === 'calls'))
-  const packet = { message: msg('host.observe', 'finish0', { dispatchId: 'job0' }), receipt: reply(0, true),
+  const receipt = reply(0, true)
+  const child = { thread: { threadId: receipt.childThreadId, projectId: policy.projectId, parentThreadId: ctx.owner,
+    relationshipToParent: 'subagent', archived: false, runCount: 1, status: 'completed', settled: true,
+    latestRunId: receipt.childRunId, activeRunId: null, pendingRequestCount: 0,
+    model: receipt.model, providerInstanceId: receipt.providerInstanceId, worktreePath: receipt.worktreePath },
+    recentRuns: [{ runId: receipt.childRunId, ordinal: 1, status: 'completed', model: receipt.model,
+      executedModel: receipt.executedModel, providerInstanceId: receipt.providerInstanceId }] }
+  const packet = { message: msg('host.observe', 'finish0', { dispatchId: 'job0' }), receipt, child,
     meter: { taskId: 'task0', runId: 'run0', source: 'reported', tokens: 230, runMs: 200, queueMs: 10 } }
   assert.throws(() => runHost(db, ctx, policy, { ...packet, meter: { ...packet.meter, runId: 'run1' } }), /用量/)
   runHost(db, ctx, policy, packet)
@@ -460,4 +495,353 @@ test('W04 · 同一回合只记一次，硬限额禁止派工，实报、估算�
   assert.equal(usage.project.reported.tokens, 230)
   assert.equal(usage.task.missing.costUsd, 1)
   assert.deepEqual(usage.executions.map(a => a.model), ['guide-1', 'guide-1'])
+})
+
+function approvedFixture(t) {
+  const f = parallelFixture(t)
+  const { root, bind, observe, policy, make, host, msg, db, ctx } = f
+  git(root, 'config', 'user.name', 'Test integrator')
+  git(root, 'config', 'user.email', 'fixture@example.org')
+  bind(0)
+  bind(1)
+  observe(1)
+  observe(0)
+  policy.results = [make(0), make(1)]
+  const { target, preview, revision } = host('host.integrate', 'preview', {})
+  assert.equal(preview.ready, true)
+  assert.equal(target.ref, 'refs/heads/main')
+  const { base, tree } = preview
+  policy.merge = { approved: true, stopped: true, operationId: 'promote', revision, previewId: 'preview',
+    branch: target.ref, base, tree }
+  const envelope = { message: msg('host.merge', 'promote', { previewId: 'preview', tree }) }
+  const merge = () => mergeWithHost(db, ctx, policy, envelope)
+  return { ...f, preview, envelope, merge }
+}
+
+test('G01 · 一次授权整合预览版本，主目录生成单一提交，重放不写入，仍需重新验证', async t => {
+  const { root, policy, preview, merge, status, check, recover, task, msg, evidence, board } = approvedFixture(t)
+  assert.equal(board().integration, 'ready')
+  const pending = merge()
+  assert.equal(status().pendingMerge.mergeId, 'promote')
+  assert.equal(board().integration, 'pending')
+  assert.equal((await merge()).reused, true)
+  assert.throws(() => task(msg('request.cancel', 'cancel', { reason: '撤回', stopped: true })), { code: 'MERGE_PENDING' })
+  const result = await pending
+  assert.equal(result.next, 'retest')
+  assert.equal(status().pendingMerge, null)
+  assert.equal(board().integration, 'retest')
+  assert.equal(recover().integration.data.mergeId, 'promote')
+  assert.equal(git(root, 'rev-parse', 'HEAD'), result.merge.commit)
+  assert.equal(git(root, 'rev-parse', 'HEAD^'), preview.base)
+  assert.equal(git(root, 'rev-parse', 'HEAD^{tree}'), preview.tree)
+  assert.equal(git(root, 'status', '--porcelain'), '')
+  assert.equal(check().ready, false)
+  assert.equal((await merge()).reused, true)
+  for (const item of policy.results) assert.equal(gitBaseline(item.worktree), item.commit)
+  const { attempt } = task(msg('attempt.reserve', 'check', { attempt: 1, role: 'other', step: 'test',
+    channel: 'local', artifact: result.artifact }))
+  assert.equal(fs.readFileSync(path.join(root, '公共页.txt'), 'utf8'), '新版 0\n')
+  assert.equal(fs.readFileSync(path.join(root, 'src/旧文件'), 'utf8'), '新版 1\n')
+  task(msg('attempt.record', 'pass', { attemptId: attempt.id, state: 'succeeded', workerId: 'qa' }))
+  evidence('new-proof', 0, { attemptId: attempt.id })
+  assert.equal(check().ready, true)
+  assert.equal(board().integration, 'verified')
+  assert.doesNotMatch(JSON.stringify(board()), /refs\/heads|worker0|fixture-lead|worktree|reviewId|headCommit/)
+  git(root, 'commit', '--allow-empty', '-m', '同树的不同提交')
+  assert.equal(board().integration, 'changed')
+  assert.equal(check().ready, false)
+})
+
+test('G02 · 授权缺失、写入未停止、换分支或现场变动时不改用户文件、索引和分支', async t => {
+  const { root, policy, merge, status, preview, board } = approvedFixture(t)
+  const original = policy.merge
+  for (const change of [{ approved: false }, { stopped: false }, { previewId: 'other' },
+    { operationId: 'old' }, { branch: 'refs/heads/other' }, { revision: 1 }, { base: preview.tree }, { tree: preview.base }]) {
+    policy.merge = { ...original, ...change }
+    await assert.rejects(merge(), { code: 'PARALLEL_BLOCKED' })
+  }
+  policy.merge = original
+  git(root, 'switch', '-c', 'other')
+  assert.equal(board().integration, 'changed')
+  await assert.rejects(merge(), { code: 'PARALLEL_BLOCKED' })
+  git(root, 'switch', 'main')
+  write(policy.results[0].worktree, '保留成果', '待核实的未提交内容')
+  await assert.rejects(merge(), { code: 'PARALLEL_BLOCKED' })
+  fs.unlinkSync(path.join(policy.results[0].worktree, '保留成果'))
+  write(root, '公共页.txt', '用户暂存内容')
+  git(root, 'add', '--', '公共页.txt')
+  write(root, '公共页.txt', '用户未提交内容')
+  const before = state(root)
+  await assert.rejects(merge(), { code: 'PARALLEL_BLOCKED' })
+  assert.deepEqual(state(root), before)
+  assert.equal(fs.readFileSync(path.join(root, '公共页.txt'), 'utf8'), '用户未提交内容')
+  assert.equal(status().pendingMerge, null)
+})
+
+test('G03 · 授权入库与实际落地之间出现用户文件，保留授权消耗记录，不重放、不提前释放', async t => {
+  const { root, host, merge, status, preview, task, msg, board } = approvedFixture(t)
+  const pending = merge()
+  write(root, '现场草稿', '请保留')
+  await assert.rejects(pending, { code: 'MERGE_PENDING' })
+  const { mergeId } = status().pendingMerge
+  assert.equal(board().integration, 'pending')
+  assert.equal(gitBaseline(root), preview.base)
+  assert.equal(fs.readFileSync(path.join(root, '现场草稿'), 'utf8'), '请保留')
+  assert.throws(() => host('host.accept', 'fake', { previewId: 'preview', tree: preview.tree, mergeId }))
+  assert.throws(() => host('host.integrate', 'other', {}), { code: 'MERGE_PENDING' })
+  assert.throws(() => task(msg('request.cancel', 'cancel', { reason: '撤销', stopped: true })), { code: 'MERGE_PENDING' })
+  const abort = () => host('host.abortMerge', 'abort', { mergeId, stopped: true, checked: '确认没有写入者，原基线完整' })
+  assert.throws(abort)
+  fs.unlinkSync(path.join(root, '现场草稿'))
+  assert.equal(abort().next, 'preview')
+  assert.equal(status().pendingMerge, null)
+  assert.equal((await merge()).reused, true)
+  assert.equal(gitBaseline(root), preview.base)
+})
+
+test('G04 · Git 已写入但回执中断，仅精确目标可补记，旧证据不复用', async t => {
+  const { db, ctx, root, policy, envelope, host, merge, preview, status, recover, check } = approvedFixture(t)
+  const ticket = runHost(db, ctx, policy, envelope)
+  const { commit } = ticket.merge
+  assert.equal(recover().pendingMerge.commit, commit)
+  assert.equal(gitBaseline(root), preview.base)
+  assert.equal((await merge()).reused, true)
+  git(root, 'merge', '--ff-only', commit)
+  const accept = () => host('host.accept', 'recover-accept', { mergeId: 'promote', previewId: 'preview', tree: preview.tree })
+  git(root, 'switch', '-c', 'look-alike')
+  assert.throws(accept)
+  git(root, 'switch', 'main')
+  assert.equal(accept().next, 'retest')
+  assert.equal(status().pendingMerge, null)
+  assert.equal(check().ready, false)
+  assert.equal(gitBaseline(root), commit)
+})
+
+function t3Fixture(t) {
+  const f = parallelFixture(t)
+  const { policy, root, dirs, sample, status, msg, db, ctx, reply } = f
+  const envelope = { snapshot: sample.snapshot, destination: { ...sample.destination,
+    worktree: { isolated: true, base: policy.parallel.base, read: 'project', enforced: true, writes: ['公共页.txt'] } },
+    message: msg('host.dispatch', 'send', { step: 'step0', role: 'implement', artifact: status().artifact,
+      attempt: 1, brief: '只处理公共页' }) }
+  const counts = { sent: 0, reads: 0, stopped: 0, status: 0 }
+  const live = { ...reply(0, false), worktreePath: 'C:\\fake', summary: 'PRIVATE' }
+  let phase = 'running'
+  const tools = {
+    t3_worktree_status: () => ({ attached: false, projectWorkspaceRoot: root, branch: 'main', worktreePath: null }),
+    t3_worktree_list: () => ({ structuredContent: { isRepo: true, isAtRepositoryRoot: true,
+      refs: [{ current: true, name: 'main', worktreePath: root }] } }),
+    verifyWorktreeScope: ({ base, writes, read }) => ({ base, writes, read, isolated: true, enforced: true }),
+    delegate_task(args) {
+      assert.equal(args.isolation, 'worktree')
+      counts.sent++
+      git(root, 'worktree', 'add', '--detach', dirs[0], policy.parallel.base)
+      return { structuredContent: live }
+    },
+    t3_thread_read({ threadId }) {
+      counts.reads++
+      assert.equal(threadId, live.childThreadId)
+      const done = phase !== 'running'
+      return { thread: { threadId, projectId: policy.projectId, parentThreadId: policy.controllerId,
+        relationshipToParent: 'subagent', archived: false, runCount: 1, status: phase, settled: done,
+        latestRunId: live.childRunId, activeRunId: done ? null : live.childRunId, pendingRequestCount: 0,
+        model: live.model, providerInstanceId: live.providerInstanceId, worktreePath: dirs[0] },
+      recentRuns: [{ runId: live.childRunId, ordinal: 1, status: phase, model: live.model,
+        executedModel: phase === 'completed' ? live.model : null, providerInstanceId: live.providerInstanceId }] }
+    },
+    task_status({ taskId }) {
+      counts.status++
+      assert.equal(taskId, live.taskId)
+      assert.notEqual(phase, 'running')
+      return { ...live, status: phase, workState: 'result_available', latestTerminalRunId: live.childRunId,
+        latestTerminalStatus: phase, executedModel: phase === 'completed' ? live.model : null, headCommit: '0'.repeat(40) }
+    },
+    task_cancel({ taskId }) {
+      counts.stopped++
+      return { taskId, status: 'cancel_requested' }
+    },
+  }
+  const send = (overrides = {}) => executeWithHost(db, ctx, policy, envelope, { ...tools, ...overrides })
+  const notice = data => observeWithHost(db, ctx, policy, data, tools)
+  return { ...f, counts, live, tools, send, notice, envelope, finish: state => { phase = state } }
+}
+
+test('T01 · 真实工具形状：多仓父窗口或无强制范围仅预览，执行后按通知核对线程与 Git，重复通知不轮询', async t => {
+  const { send, status, msg, notice, counts, live, make, finish, recover, db } = t3Fixture(t)
+  for (const overrides of [{ verifyWorktreeScope: undefined },
+    { t3_worktree_list: () => ({ refs: [], isRepo: false, hasPrimaryRemote: false }) },
+    { verifyWorktreeScope: () => ({ enforced: true, writes: ['elsewhere'] }) }]) {
+    const result = await send(overrides)
+    assert.equal(result.next, 'plan')
+    assert.equal(status().attempts.length, 0)
+    assert.equal(counts.sent, 0)
+  }
+  const initial = await send()
+  assert.equal(initial.receipt.attemptState, 'running')
+  assert.ok(recover().attempts[0].checkout.location)
+  assert.equal(counts.status, 0)
+  const completed = { message: msg('host.observe', 'done', { dispatchId: 'send' }), completionTaskId: live.taskId }
+  await assert.rejects(notice({ ...completed, completionTaskId: 'other' }), { code: 'RECEIPT_MISMATCH' })
+  assert.equal(counts.status, 0)
+  const actual = make(0)
+  finish('completed')
+  assert.equal((await notice(completed)).attemptState, 'succeeded')
+  assert.equal((await notice(completed)).reused, true)
+  assert.equal(recover().attempts[0].checkout.commit, actual.commit)
+  assert.deepEqual(counts, { sent: 1, reads: 2, status: 1, stopped: 0 })
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT receipt FROM bot_operations').all()), /PRIVATE|fake/)
+})
+
+test('T02 · 失联按原调用号恢复，停止走已绑定任务，取消简报不代替终态', async t => {
+  const { db, ctx, policy, send, msg, counts, notice, live, tools, finish, board, status } = t3Fixture(t)
+  const missed = await send({ delegate_task: args => { tools.delegate_task(args); throw Error('lost') } })
+  assert.equal(missed.receipt.attemptState, 'unknown')
+  const bind = clientRequestId => notice({ message: msg('host.bind', 'late', { dispatchId: 'send', clientRequestId }), receipt: live })
+  await assert.rejects(bind('wrong'), { code: 'BINDING_MISMATCH' })
+  assert.equal(counts.reads, 0)
+  await bind(missed.operation.clientRequestId)
+  const stop = { message: msg('host.cancel', 'stop', { dispatchId: 'send' }) }
+  await executeWithHost(db, ctx, policy, stop, tools)
+  assert.equal(board().attempts[0].stopPending, true)
+  assert.equal((await executeWithHost(db, ctx, policy, stop, tools)).invoked, false)
+  assert.equal(counts.stopped, 1)
+  finish('cancelled')
+  await notice({ message: msg('host.observe', 'end', { dispatchId: 'send' }), completionTaskId: live.taskId })
+  assert.equal(status().attempts[0].state, 'stopped')
+  assert.equal(board().attempts[0].stopPending, undefined)
+})
+
+test('T03 · stdin 或复制过的证明均不能冒领写权限，缺少子线程证据不能结算', async t => {
+  const { root, ctx, policy, envelope, db, status, send, tools, live, msg } = t3Fixture(t)
+  assert.equal(runHost(db, ctx, policy, envelope).next, 'plan')
+  const current = tools.t3_worktree_status()
+  const list = tools.t3_worktree_list().structuredContent
+  const proof = attestWorkspace(ctx, policy, envelope.message, current, list, verifyCheckout(ctx, current, list),
+    envelope.destination.worktree)
+  assert.ok(proof)
+  assert.equal(runHost(db, ctx, policy, structuredClone({ ...envelope,
+    destination: { ...envelope.destination, worktree: proof } })).next, 'plan')
+  assert.equal(status().attempts.length, 0)
+  await send()
+  const fake = { ...live, worktreePath: root, status: 'cancelled', workState: 'result_available',
+    latestTerminalStatus: 'cancelled', latestTerminalRunId: live.childRunId }
+  assert.throws(() => runHost(db, ctx, policy, {
+    message: msg('host.observe', 'cancelled', { dispatchId: 'send' }), receipt: fake,
+  }), { code: 'T3_METADATA_INVALID' })
+  assert.equal(status().attempts[0].state, 'running')
+})
+
+test('T04 · 首次回执与子线程待办矛盾时不降级为已停止', async t => {
+  const { send, tools, live, status, finish } = t3Fixture(t)
+  finish('cancelled')
+  const result = await send({
+    delegate_task(args) {
+      tools.delegate_task(args)
+      return { ...live, status: 'cancelled', workState: 'result_available',
+        latestTerminalStatus: 'cancelled', latestTerminalRunId: live.childRunId }
+    },
+    t3_thread_read(args) {
+      const child = tools.t3_thread_read(args)
+      child.thread.pendingBackgroundTasks = [{}]
+      return child
+    },
+  })
+  assert.equal(result.issue, 'CHECKOUT_UNCONFIRMED')
+  assert.equal(status().attempts[0].state, 'unknown')
+})
+
+test('G05 · 整合中断后仅经确认和停写检查的接管者可对账，不能重发整合', async t => {
+  const { db, ctx, root, policy, envelope, status, msg, preview, merge } = approvedFixture(t)
+  const ticket = runHost(db, ctx, policy, envelope)
+  const next = { ...ctx, owner: 'replacement', previousOwner: ctx.owner, previousState: 'inactive' }
+  const takeover = (extra = {}) => runTask(db, next, msg('request.takeover', 'transfer',
+    { mergeId: 'promote', stopped: true, checked: '原主控和写入进程均已停止', ...extra }))
+  assert.throws(() => takeover(), { code: 'MERGE_PENDING' })
+  assert.throws(() => takeover({ confirmedByUser: true, mergeId: 'other' }), { code: 'MERGE_PENDING' })
+  const lock = path.join(root, '.git', 'index.lock')
+  write(root, '.git/index.lock', 'busy')
+  assert.throws(() => takeover({ confirmedByUser: true }), { code: 'MERGE_UNSAFE' })
+  fs.unlinkSync(lock)
+  git(root, 'merge', '--ff-only', ticket.merge.commit)
+  takeover({ confirmedByUser: true })
+  assert.equal(status().mine, false)
+  await assert.rejects(merge(), { code: 'NOT_OWNER' })
+  const grant = { ...policy, controllerId: next.owner, threadId: next.owner }
+  const host = (op, input) => runHost(db, next, grant, { message: msg(op, op, input) })
+  assert.throws(() => host('host.integrate', {}), { code: 'MERGE_PENDING' })
+  assert.throws(() => runTask(db, next, msg('request.cancel', 'cancel', { reason: '结束', stopped: true })),
+    { code: 'MERGE_PENDING' })
+  const result = host('host.accept', { mergeId: 'promote', previewId: 'preview', tree: preview.tree })
+  assert.equal(result.next, 'retest')
+  assert.equal(recoverHost(db, next, policy.requestId).pendingMerge, null)
+})
+
+test('G06 · 在移动引用或写入索引之前核实目标单文件容量', async t => {
+  const { root, policy, bind, make, observe, db, ctx, msg, status, host } = parallelFixture(t)
+  git(root, 'config', 'user.name', 'Integration')
+  git(root, 'config', 'user.email', 'test@example.org')
+  bind(0)
+  bind(1)
+  const file = make(0)
+  fs.writeFileSync(path.join(file.worktree, '公共页.txt'), Buffer.alloc(16 * 1024 * 1024 + 1, 97))
+  git(file.worktree, 'add', '公共页.txt')
+  git(file.worktree, 'commit', '-m', 'large')
+  observe(0)
+  observe(1)
+  policy.results = [make(0), make(1)]
+  const { target, preview, revision } = host('host.integrate', 'preview', {})
+  policy.merge = { approved: true, stopped: true, branch: target.ref, base: preview.base, tree: preview.tree,
+    revision, previewId: 'preview', operationId: 'large' }
+  const before = state(root)
+  await assert.rejects(mergeWithHost(db, ctx, policy, {
+    message: msg('host.merge', 'large', { previewId: 'preview', tree: preview.tree }),
+  }), { code: 'ARTIFACT_TOO_LARGE' })
+  assert.equal(status().pendingMerge, null)
+  assert.deepEqual(state(root), before)
+})
+
+test('G07 · 目标检出字节与未改动的成果文件合计超限也要在写回前拒绝', t => {
+  const { root, base, job } = fixture(t)
+  const tip = job('大任务', { '公共页.txt': '增加几行文字\n' })
+  const before = state(root)
+  assert.throws(() => prepareCommit(root, {
+    base, tree: git(root, 'rev-parse', tip.commit + '^{tree}'), files: ['公共页.txt'],
+    unchangedBytes: 64 * 1024 * 1024 - 1, target: mergeTarget(root),
+  }), { code: 'ARTIFACT_TOO_LARGE' })
+  assert.deepEqual(state(root), before)
+})
+
+test('G08 · 分离 HEAD 不产生可验收预览，切回分支也不能使用原预览号', t => {
+  const { root, host, policy, bind, observe, make } = parallelFixture(t)
+  bind(0)
+  bind(1)
+  observe(0)
+  observe(1)
+  policy.results = [make(0), make(1)]
+  git(root, 'switch', '--detach')
+  const { preview } = host('host.integrate', 'detached', {})
+  assert.equal(preview.ready, false)
+  assert.equal(preview.conflicts[0].kind, 'detached')
+  git(root, 'switch', 'main')
+  assert.throws(() => host('host.accept', 'bad', { previewId: 'detached', tree: preview.tree }), { code: 'PARALLEL_BLOCKED' })
+})
+
+test('T05 · 取消或失败终态仍需核对原工作树物理身份', async t => {
+  const { root, send, tools, finish, live, msg, notice, status } = t3Fixture(t)
+  await send()
+  const original = tools.t3_thread_read
+  tools.t3_thread_read = args => {
+    const child = original(args)
+    child.thread.worktreePath = root
+    return child
+  }
+  for (const state of ['cancelled', 'failed']) {
+    finish(state)
+    await assert.rejects(notice({ message: msg('host.observe', state, { dispatchId: 'send' }), completionTaskId: live.taskId }))
+    assert.equal(status().attempts[0].state, 'running')
+  }
+  tools.t3_thread_read = original
+  finish('cancelled')
+  assert.equal((await notice({ message: msg('host.observe', 'original', { dispatchId: 'send' }),
+    completionTaskId: live.taskId })).attemptState, 'stopped')
 })

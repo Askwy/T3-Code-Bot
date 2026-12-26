@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
-import { boardEvents, boardKey, emptyBoard, parseSnapshot, updateBoard, verdict,
+import { attemptLabel, boardEvents, boardKey, emptyBoard, parseSnapshot, updateBoard, verdict,
   type BoardTask, type NativeAlert } from "./boardState";
 
 const place={environmentId:"desk",projectId:"player",root:"D:\\Player"};
@@ -102,4 +102,20 @@ test("C07 · 同任务的新问题或另一库同编号事件不继承已读",()
   assert.ok(saved.read.includes(event("first")));
   assert.ok(!saved.read.includes(event("second")));
   assert.ok(!saved.read.includes(event("first","2".repeat(64))));
+});
+
+test("1.5.2 · 整合待核实和停止请求不能展示为交付或停止成功",()=>{
+  const pending={...task,state:"completed",artifact:"v2",acceptance:"verified",integration:"pending",
+    attempts:[{id:"a",state:"running",stopPending:true}]} as const;
+  const parse=(row:unknown)=>parseSnapshot({storeId,ledgerId,updated:123,tasks:[row]}).tasks[0]!;
+  assert.equal(verdict(parse(pending)),"pending");
+  assert.equal(attemptLabel(parse(pending).attempts![0]!),"已请求停止");
+  assert.equal(verdict(parse({...pending,integration:"verified",attempts:[]})),"verified");
+  assert.throws(()=>parse({...pending,integration:"merged"}));
+  assert.throws(()=>parse({...pending,attempts:[{id:"a",state:"running",stopPending:1}]}));
+});
+
+test("1.5.2 · 接受缺口与验证通过分别显示",()=>{
+  assert.equal(verdict({...task,state:"completed",artifact:"A",integration:"gap",acceptance:"gap"}),"gap");
+  assert.equal(verdict({...task,state:"completed",artifact:"A",integration:"gap",acceptance:"verified"}),"pending");
 });

@@ -349,3 +349,7 @@ test('已知任务缺少子线程时可核实取消或失败，未知任务不�
   const known = { ...running, actual: { ...actual, options: { behavior: false } } }
   assert.equal(normalizeReceipt(known, final).input.actual, undefined)
 })
+
+test('1.5.2 · 只有任务号而缺少回合的终态不能用于确认成功', () => {
+  noSuccess(normalizeReceipt(initial, { ...final, childRunId: null, latestTerminalRunId: null }))
+})

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { checkMergeIdle } from './merge-git.mjs'
 import { list, text, write } from './store.mjs'
 import { enqueue, status, transition } from './queue.mjs'
 import { identifyInTransaction } from './projects.mjs'
 import { pathKey } from './workspace.mjs'
 import { snapshotArtifact, normalizePaths } from './artifacts.mjs'
 import { checkIntegration, hasWorktrees, validationTree, invalidAttempt } from './parallel.mjs'
-import { pendingSwitch } from './host-state.mjs'
+import { pendingMerge, pendingSwitch } from './host-state.mjs'
 import { attemptsFor, reserveAttempt, recordAttempt } from './attempts.mjs'
 import { openDecision, answerDecision, invalidateDecision, decisionsFor } from './decisions.mjs'
 import { addEvidence, deliveryCheck, evidenceFor } from './evidence.mjs'
@@ -108,6 +109,7 @@ function mustBeSettled(db, row) {
 function checkDelivery(db, row, ctx, artifact, flags) {
   const context = assessment(db, row, ctx.userId, artifact, flags)
   const check = checkIntegration(db, row, row.root, artifact, context.attempts, deliveryCheck(db, row, context))
+  if (pendingMerge(db, row.id)) check.blockers.push({ code: 'MERGE_PENDING', message: '自动整合待核实。' })
   if (pendingSwitch(db, row.id)) {
     check.blockers.push({ code: 'SWITCH_PENDING', message: '模型切换尚未核实，暂不能释放写入权。' })
   }
@@ -151,7 +153,7 @@ function inspect(db, ctx, message) {
     progress: info.progress, report: info.report, outcome: info.outcome, waitingFor: info.waitingFor,
     ...(info.state === 'queued' ? { ahead: info.ahead, blockedByOtherProject: info.blockedByOtherProject } : {}),
     attempts, decisions, evidence: evidenceFor(db, row.id), recovery,
-    pendingSwitch: pendingSwitch(db, row.id),
+    pendingSwitch: pendingSwitch(db, row.id), pendingMerge: pendingMerge(db, row.id),
     needsNewDecision: info.needsNewDecision ?? false,
     changedSinceDelivery: info.outcome?.artifact && snapshot.artifact
       ? info.outcome.artifact !== snapshot.artifact : null,
@@ -172,12 +174,21 @@ function apply(db, row, ctx, { op, input }, trustedHost = false) {
     { ...data, revision: row.revision }, delivery)
   const journal = (label, detail) => update('journal', { op, label, detail: detail.slice(0, 700) })
   ensureWritable(row, op)
+  const merge = pendingMerge(db, row.id)
+  if (merge && op !== 'request.takeover') fail('MERGE_PENDING', '原整合尚未核实，不能变更任务或释放写入权。')
   if (op !== 'request.takeover' && pendingSwitch(db, row.id)) {
     fail('SWITCH_PENDING', '模型配置仍待核对，请先读回宿主选型或核实未决操作已停止。')
   }
   switch (op) {
     case 'request.takeover': {
-      fields(input, ['checked', 'stopped', 'confirmedByUser'])
+      fields(input, merge ? ['checked', 'stopped', 'confirmedByUser', 'mergeId'] : ['checked', 'stopped', 'confirmedByUser'])
+      if (merge) {
+        if (input.mergeId !== merge.mergeId || input.stopped !== true || input.confirmedByUser !== true ||
+            ![undefined, 'inactive', 'unknown'].includes(ctx.previousState)) {
+          fail('MERGE_PENDING', '整合移交需用户确认、原主控已停和原整合操作号。接管后只可核实原操作。')
+        }
+        checkMergeIdle(row.root, merge)
+      }
       if (row.owner === ctx.owner) fail('ALREADY_OWNER', '当前会话已持有需求。')
       if (ctx.previousOwner !== row.owner) fail('OWNER_UNVERIFIED', '接管前必须核实原会话及其写入现场。')
       if (![undefined, 'inactive', 'unknown'].includes(ctx.previousState)) {
@@ -315,6 +326,9 @@ export function hostTransaction(db, ctx, message, hash, handler) {
     }
     if (row.state !== 'active') fail('NOT_ACTIVE', '只有已取得写入权的活动需求可处理宿主操作。')
     const view = inspect(db, ctx, { v: 1, op: 'request.status', requestId: row.id })
+    if (view.pendingMerge && !['host.accept', 'host.abortMerge'].includes(message.op)) {
+      fail('MERGE_PENDING', '原整合尚未核实，请核对主分支、提交和工作区后再继续。')
+    }
     const { action = null, ...data } = handler(view, {
       apply: (op, input) => apply(db, row, ctx, { op, input }, true),
       log: (label, detail) => transition(db, ctx.project, ctx.owner, row.id, 'journal',

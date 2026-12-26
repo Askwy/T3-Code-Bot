@@ -114,3 +114,7 @@
   .t3board-source small{order:3;width:100%}
 }
 @container board (height < 380px){.t3board-pair{max-height:32%}}
+.t3board-integration{display:flex;align-items:center;flex-wrap:wrap;gap:7px;
+  background:var(--b-side);padding:9px 11px;border-radius:8px;color:var(--b-accent);font-size:12px}
+.t3board-integration small{margin-inline-start:auto}
+.t3board-integration:is([data-state=conflict],[data-state=changed],[data-state=pending]){color:var(--b-ink)}

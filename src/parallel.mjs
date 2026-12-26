@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { mergeTarget, prepareCommit, verifyMergeState } from './merge-git.mjs'
 import { normalizePaths } from './artifacts.mjs'
 import { normalizeSelection } from './catalog.mjs'
 import { fields, identifier, fail, fingerprint } from './task-store.mjs'
@@ -96,14 +97,17 @@ function checkoutRecord(db, request, attemptId) {
 // result exists. A later results file can locate that checkout but cannot name
 // a different checkout or a replacement commit.
 export function observeCheckout(db, root, record, attempt, raw) {
-  if (!record.workspace || !attempt.taskId || !attempt.workerId) return null
+  if (!record.workspace) return null
+  const terminal = ['succeeded', 'failed', 'stopped'].includes(attempt.state)
   const prior = checkoutRecord(db, attempt.requestId, attempt.id)
   const success = attempt.state === 'succeeded'
   const live = ['queued', 'starting', 'running', 'waiting'].includes(raw.status)
-  if (!success && (!live || raw.worktreePath == null)) return prior ?? null
+  if (!terminal && (!live || raw.worktreePath == null || !attempt.taskId || !attempt.workerId)) return prior ?? null
+  requirePlan(attempt.taskId && attempt.workerId && (!terminal || prior),
+    '未核实原检出身份，不能仅凭终态自动结算。请核查写入者和工作区。')
   requirePlan(raw.taskId === attempt.taskId && raw.childThreadId === attempt.workerId &&
     raw.providerInstanceId === attempt.requested.instanceId, '工作树缺少同一任务、执行者和实例的当前回执。')
-  requirePlan(typeof raw.worktreePath === 'string', '整合前须核实成功回执的真实检出目录。')
+  requirePlan(typeof raw.worktreePath === 'string', '须核实回执的真实检出目录。')
   const { identity, head } = checkoutIdentity(root, raw.worktreePath)
   const location = fingerprint(identity)
   if (!prior) {
@@ -123,18 +127,51 @@ export function integrate(db, root, status, policy, message, tx) {
     '核对所有待审批、运行中和失联的任务并保存成果后再整合。')
   const history = records(db, status.requestId)
   const last = history.at(-1)
+  if (message.op === 'host.merge') return reserveMerge(db, root, status, policy, message, last, tx)
+  const pending = status.pendingMerge
+  if (pending || message.op === 'host.abortMerge') {
+    const takeover = pending && db.prepare('SELECT new_owner FROM transfers WHERE request=? AND revision>=? ORDER BY revision DESC LIMIT 1')
+      .get(status.requestId, pending.revision)
+    const authorized = takeover ? takeover.new_owner === policy.controllerId :
+      pending?.controller === policy.controllerId && pending?.revision === status.revision
+    requirePlan(pending && pending.mergeId === input.mergeId && authorized &&
+      pending.projectId === policy.projectId && pending.environmentId === policy.environmentId,
+    '须核对原主控或已确认的接管者、项目和待处理的整合记录。')
+    if (message.op === 'host.abortMerge') {
+      fields(input, ['mergeId', 'checked', 'stopped'])
+      requirePlan(input.stopped === true, '须确认原写入进程已经停止。')
+      const checked = identifier(input.checked, '核实依据')
+      verifyMergeState(root, pending, false)
+      tx.log('已核实整合未写入', checked)
+      return { mergeId: pending.mergeId, next: 'preview' }
+    }
+  }
   if (message.op === 'host.accept') {
-    fields(input, ['previewId', 'tree'])
+    fields(input, pending ? ['previewId', 'tree', 'mergeId'] : ['previewId', 'tree'])
     requirePlan(last?.op === 'host.integrate' && last.id === input.previewId && last.preview.ready &&
-      last.integrator === policy.controllerId && last.projectId === policy.projectId &&
+      last.integrator === (pending?.controller ?? policy.controllerId) && last.projectId === policy.projectId &&
+      last.target && isDeepStrictEqual(mergeTarget(root), last.target) &&
       last.environmentId === policy.environmentId && input.tree === last.preview.tree &&
       matchesIntegration(root, input.tree, last.preview.base),
     '主目录须干净且实际提交的目录树与最近一次预合并完全相同。')
+    if (pending) {
+      requirePlan(pending.previewId === input.previewId && pending.tree === input.tree, '整合记录与预览不一致。')
+      verifyMergeState(root, pending, true)
+    }
     tx.log('已核对整合成果', input.tree)
-    return { tree: input.tree, base: last.preview.base, artifact: status.artifact, previewId: last.id, next: 'retest' }
+    return { tree: input.tree, base: last.preview.base, artifact: status.artifact, previewId: last.id,
+      target: last.target ?? null, commit: gitBaseline(root),
+      ...(pending && { mergeId: pending.mergeId, merged: pending }), next: 'retest' }
   }
   fields(input, [])
   requirePlan(!history.some(r => r.op === 'host.accept'), '此批次已整合。')
+  const checked = reviewResults(db, root, status, policy)
+  tx.log('工作区预合并', checked.preview.ready ? checked.preview.tree : '存在冲突，保留各工作区')
+  return checked
+}
+
+export function reviewResults(db, root, status, policy) {
+  const history = records(db, status.requestId)
   const plan = parallelPlan(root, status, policy)
   const planId = fingerprint(policy.parallel)
   requirePlan(Array.isArray(policy.results) && policy.results.length === plan.jobs.length, '请完整提供并行成果。')
@@ -154,17 +191,57 @@ export function integrate(db, root, status, policy, message, tx) {
       worktree: observation.worktree, commit: observation.commit }
   })
   const preview = inspectIntegration(root, { base: plan.base, jobs })
-  tx.log('工作区预合并', preview.ready ? preview.tree : '存在冲突，保留各工作区')
-
-  return { preview, integrator: plan.integrator, projectId: policy.projectId, environmentId: policy.environmentId,
+  const target = preview.ready ? mergeTarget(root) : null
+  if (preview.ready && !target) {
+    preview.ready = false
+    preview.tree = null
+    preview.conflicts.push({ kind: 'detached', path: '', workers: ['主目录'], message: '请选择本地分支后重新预检。' })
+  }
+  return { preview, sourceArtifact: status.artifact, target, planId,
+    integrator: plan.integrator, projectId: policy.projectId, environmentId: policy.environmentId,
     workspaces: jobs.map(j => ({ step: j.id, location: j.location })), next: preview.ready ? 'merge' : 'resolve' }
+}
+
+function reserveMerge(db, root, status, policy, message, last, tx) {
+  fields(message.input, ['previewId', 'tree'])
+  const grant = policy.merge
+  fields(grant, ['approved', 'stopped', 'operationId', 'previewId', 'revision', 'branch', 'base', 'tree'])
+  requirePlan(last?.op === 'host.integrate' && last.preview.ready && last.target &&
+    grant.approved === true && grant.stopped === true && grant.operationId === message.operationId &&
+    grant.revision === last.revision && last.revision === status.revision &&
+    last.id === grant.previewId && last.id === message.input.previewId &&
+    grant.branch === last.target.ref && grant.base === last.preview.base &&
+    grant.tree === last.preview.tree && message.input.tree === grant.tree,
+  '自动整合需要对当前预览、分支、版本及本次操作号的明确批准，并确认写入者已停止。')
+  const checked = reviewResults(db, root, status, policy)
+  requirePlan(checked.preview.ready && Object.keys(checked).every(k => isDeepStrictEqual(checked[k], last[k])),
+    '工作树、任务、提交或预合并结果已经变化，请保留各份成果。')
+  const affected = new Set(checked.preview.files)
+  const unchangedBytes = status.files.reduce((sum, file) => sum + (affected.has(file.path) ? 0 : file.size ?? 0), 0)
+  const binding = { base: grant.base, tree: grant.tree, unchangedBytes, files: checked.preview.files, target: checked.target,
+    controller: policy.controllerId, environmentId: policy.environmentId, projectId: policy.projectId,
+    previewId: last.id, reviewId: fingerprint(checked) }
+  const commit = prepareCommit(root, binding)
+  tx.log('已登记一次整合授权', commit)
+  return { merge: { ...binding, commit }, next: 'merge_pending' }
+}
+
+function acceptedTree(root, accepted) {
+  if (!accepted.merged) {
+    try {
+      return !!accepted.target && isDeepStrictEqual(mergeTarget(root), accepted.target) &&
+        gitBaseline(root) === accepted.commit &&
+        matchesIntegration(root, accepted.tree, accepted.base)
+    } catch { return false }
+  }
+  try { verifyMergeState(root, accepted.merged, true); return true } catch { return false }
 }
 
 export function integrationIssue(db, id, root, artifact, evidence = []) {
   const history = records(db, id)
   if (!history.some(r => r.workspace)) return null
   const accepted = history.findLast(r => r.op === 'host.accept')
-  if (!accepted || accepted.artifact !== artifact || !matchesIntegration(root, accepted.tree, accepted.base)) {
+  if (!accepted || accepted.artifact !== artifact || !acceptedTree(root, accepted)) {
     return { code: 'INTEGRATION_PENDING', message: '整合成果未核对或主目录已有变化，请保留工作区。' }
   }
   if (evidence.some(e => e.revision <= accepted.revision || e.tree !== accepted.tree || (e.kind === 'tool' && !e.attemptId) ||
@@ -184,13 +261,14 @@ export function invalidAttempt(db, requestId, attemptId) {
 export function validationTree(db, row, artifact, attemptId) {
   const accepted = db.prepare("SELECT receipt,revision FROM bot_operations WHERE request=? AND operation='host.accept'").get(row.id)
   if (!accepted) return null
-  const { tree, base, artifact: expected } = JSON.parse(accepted.receipt)
+  const confirmation = JSON.parse(accepted.receipt)
+  const { tree, artifact: expected } = confirmation
   const bound = !attemptId || db.prepare("SELECT 1 FROM bot_operations WHERE request=? AND operation IN ('host.dispatch','attempt.reserve') AND revision>? AND json_extract(receipt,'$.attempt.id')=? AND json_extract(receipt,'$.validatedTree')=?")
     .get(row.id, accepted.revision, attemptId, tree)
   if (!bound || (attemptId && invalidAttempt(db, row.id, attemptId))) {
     fail('RETEST_REQUIRED', '原执行已失效，请核实停止后重新预留并执行验证。')
   }
-  if (artifact !== expected || !matchesIntegration(row.root, tree, base)) {
+  if (artifact !== expected || !acceptedTree(row.root, confirmation)) {
     fail('INTEGRATION_CHANGED', '整合树已变化，本次验证不能用于交付。请核实停止，重新预留并测试。',
       { invalidAttemptId: attemptId })
   }
