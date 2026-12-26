@@ -7,12 +7,13 @@ import { bindingFor } from "./ArchiveDialog";
 import { acceptanceNames, alertNames, attemptNames, boardKey, draftFields, loadBoard, taskNames,
   verdict, writeBoard, type BoardData, type BoardTask, type NativeAlert, type SavedDraft, type TaskDraft } from "./boardState";
 import { forgetSource, registerDraft, syncBoard, useBoardData } from "./boardBridge";
+import { PortfolioPanel } from "./PortfolioPanel";
 import "./board.css";
 
 export type { NativeAlert } from "./boardState";
 export { useBoardInbox } from "./boardBridge";
 
-type Tab="tasks"|"inbox";
+type Tab="tasks"|"inbox"|"portfolio";
 type Props={place:BotPlace;vault:Vault;initial:Tab;draft:TaskDraft|null;onClose:()=>void;
   alerts:NativeAlert[];onOpen:(id:string)=>void;canConnect:boolean};
 type Focus={mode:"task";id:string}|{mode:"draft";id:string}|null;
@@ -141,6 +142,8 @@ function BoardDialog({place,vault,initial,draft,onClose,alerts,onOpen,canConnect
         <button type="button" aria-pressed={tab==="inbox"} disabled={busy||!!editor}
           onClick={()=>{selectTab("inbox");search("");warn("");notify("")}}>
           <Bell size={15}/>消息{unread.length>0&&<em>{unread.length}</em>}</button>
+        <button type="button" aria-pressed={tab==="portfolio"} disabled={busy||!!editor}
+          onClick={()=>{selectTab("portfolio");search("");warn("");notify("")}}>项目总览</button>
       </nav>
       <span className="t3board-project" title={place.project}>{place.project}</span>
       <button type="button" aria-label="关闭任务与消息" disabled={busy} onClick={onClose}><X size={17}/></button>
@@ -171,6 +174,8 @@ function BoardDialog({place,vault,initial,draft,onClose,alerts,onOpen,canConnect
     {editor?<DraftForm editor={editor} set={setEditor} back={back} storeId={connected&&!issue?latest?.storeId:undefined}
       ledgerId={latest?.ledgerId} disabled={busy||!!issue} onSave={copy=>void run(()=>saveDraft(editor,copy))}
       onRegister={()=>void run(()=>register(editor))}/>:
+    tab==="portfolio"?<PortfolioPanel place={place} vault={vault} enabled={canConnect}
+      connected={connected&&!loading} onImport={item=>{toTasks();setEditor(edit(item))}}/>:
     tab==="inbox"?<Inbox view={view} filter={alertFilter} choose={chooseAlert} control={control}
       onOpen={onOpen} openTask={toTasks}/>:
     <>

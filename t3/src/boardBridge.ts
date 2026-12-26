@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { exchange } from "./archive";
+import type { PortfolioProject } from "./portfolio";
 import type { VaultScope } from "./storage";
 import { boardChanged, boardEvents, boardKey, draftFields, emptyBoard, loadBoard, parseSnapshot, writeBoard,
   type BoardData, type BoardSnapshot, type NativeAlert, type SavedDraft, type TaskDraft } from "./boardState";
@@ -8,13 +9,84 @@ import { boardChanged, boardEvents, boardKey, draftFields, emptyBoard, loadBoard
 // Pairing codes and task snapshots stay in memory, never in draft storage.
 type Feed = { latest:BoardSnapshot|null; offline:boolean; loading:boolean; code:string; epoch:number };
 const sources = new Map<string,Feed>();
-const changed=(key:string)=>window.dispatchEvent(new CustomEvent(boardChanged,{detail:key}));
+// An explicit grant belongs to this particular pairing in this window. It
+// cannot survive re-pairing, even when two servers report the same store ID.
+type Grant={place:VaultScope;name:string;feed:Feed;serial:number};
+const grants=new Map<string,Grant>();
+type FeedView=Pick<Feed,"latest"|"loading"|"offline">;
+type PortfolioView=Map<string,{environmentId:string;project:PortfolioProject}>;
+let published={feeds:new Map<string,FeedView>(),portfolio:new Map() as PortfolioView};
+const snapshot=()=>published;
+let serial=0;
+const changed=(key:string)=>{
+  // Publish values, not mutable feed references or pairing codes. The React
+  // compiler must see new inputs for joins, revocations and offline transitions.
+  const feeds=new Map<string,FeedView>();
+  const portfolio:PortfolioView=new Map();
+  for(const [id,feed] of sources){
+    const {latest,offline,loading}=feed;
+    feeds.set(id,{latest,offline,loading});
+    const grant=grantFor(id);
+    if(!grant||!latest)continue;
+    portfolio.set(id,{environmentId:grant.place.environmentId,project:{
+      key:id,name:grant.name+" · "+grant.serial,offline,loading,
+      snapshot:offline?{...latest,tasks:[]}:latest,
+    }});
+  }
+  published={feeds,portfolio};
+  window.dispatchEvent(new CustomEvent(boardChanged,{detail:key}));
+};
+function subscribe(refresh:()=>void){
+  window.addEventListener(boardChanged,refresh);
+  return ()=>window.removeEventListener(boardChanged,refresh);
+}
+export function joinPortfolio(place:VaultScope & {project:string}){
+  const key=boardKey(place),feed=sources.get(key);
+  if(!feed?.latest||feed.loading||feed.offline||grants.has(key))return;
+  const {environmentId,projectId,root}=place;
+  grants.set(key,{place:{environmentId,projectId,root},name:place.project,feed,serial:++serial});
+  changed(key);
+}
+export function leavePortfolio(key:string){
+  if(grants.delete(key))changed(key);
+}
+function grantFor(key:string){
+  const grant=grants.get(key);
+  return grant&&sources.get(key)===grant.feed?grant:undefined;
+}
+export function portfolioProjects(place:VaultScope,view=published.portfolio):PortfolioProject[]{
+  if(!view.has(boardKey(place)))return [];
+  return [...view.values()].filter(item=>item.environmentId===place.environmentId).map(item=>item.project);
+}
+export function usePortfolio(place:VaultScope,enabled:boolean){
+  const {portfolio}=useSyncExternalStore(subscribe,snapshot);
+  const current=boardKey(place);
+  const joined=enabled&&portfolio.has(current);
+  const refresh=(key:string)=>{
+    const grant=grantFor(key);
+    if(!enabled||!grantFor(current)||!grant||grant.place.environmentId!==place.environmentId||grant.feed.loading)return;
+    void syncBoard(grant.place).catch(()=>{});
+  };
+  useEffect(()=>{
+    if(!joined)return;
+    const update=()=>{
+      if(document.visibilityState!=="visible")return;
+      for(const p of portfolioProjects(place))if(!p.offline)refresh(p.key);
+    };
+    update();
+    const timer=window.setInterval(update,15000);
+    window.addEventListener("focus",update);
+    return ()=>{window.clearInterval(timer);window.removeEventListener("focus",update)};
+  },[current,joined]);
+  return {projects:joined?portfolioProjects(place,portfolio):[],joined,refresh,current};
+}
 const offline="未能核对本机任务记录。请检查服务、项目绑定和连接码。";
 const uncertain="尚未确认登记结果。请先刷新核对，勿重新创建同一任务。";
 const mismatch="登记绑定了另一份任务库，请重新连接原任务库核对。";
 
 export function forgetSource(place:VaultScope) {
   const key=boardKey(place);
+  grants.delete(key);
   sources.delete(key);
   changed(key);
 }
@@ -25,20 +97,27 @@ export async function syncBoard(place:VaultScope, pairing?:string) {
     latest:null,offline:false,loading:false,code:pairing.trim(),epoch:0,
   };
   if(!feed)throw Error(offline);
-  if(pairing!==undefined)sources.set(key,feed);
+  if(pairing!==undefined){grants.delete(key);sources.set(key,feed)}
   const epoch=++feed.epoch;
   const active=()=>sources.get(key)===feed&&feed.epoch===epoch;
   feed.loading=true;
   changed(key);
   try{
-    const latest=parseSnapshot(await exchange<unknown>(place,feed.code,{op:"board.read"}));
+    const result=await exchange<unknown>(place,feed.code,{op:"board.read"});
     if(!active())return;
-    if(feed.latest&&(feed.latest.storeId!==latest.storeId||
-      (feed.latest.ledgerId!==null&&feed.latest.ledgerId!==latest.ledgerId)))throw Error(mismatch);
-    feed.latest=latest;
+    try{
+      const latest=parseSnapshot(result);
+      if(feed.latest&&(feed.latest.storeId!==latest.storeId||
+        (feed.latest.ledgerId!==null&&feed.latest.ledgerId!==latest.ledgerId)))throw Error(mismatch);
+      feed.latest=latest;
+    }catch{grants.delete(key);throw Error(mismatch)}
     feed.offline=false;
-  }catch{
+  }catch(error){
     if(!active())return;
+    if(error instanceof Error&&"code" in error&&error.code==="REJECTED"){
+      grants.delete(key);
+      sources.delete(key);
+    }
     feed.offline=true;
     if(!feed.latest)sources.delete(key);
     throw Error(offline);
@@ -115,7 +194,8 @@ export function useBoardData(place:VaultScope,alerts:NativeAlert[],canConnect:bo
   let issue="";
   try{data=loadBoard(key)}
   catch{data=emptyBoard(key);issue="本机记录不可读，未覆盖旧内容。"}
-  const feed=canConnect?sources.get(key):undefined;
+  const {feeds}=useSyncExternalStore(subscribe,snapshot);
+  const feed=canConnect?feeds.get(key):undefined;
   const latest=feed?.latest??null;
   const events=boardEvents(latest?.tasks??[],alerts,latest?.storeId);
   const read=new Set(data.read);

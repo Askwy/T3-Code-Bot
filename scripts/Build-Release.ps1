@@ -148,6 +148,8 @@ $fixed += @('t3/README.md','t3/prepare.mjs','t3/Build-Frontend.ps1','t3/Build-Pa
     't3/src/recovery.ts','t3/src/recovery.test.ts',
     't3/src/HandoffDialog.tsx','t3/src/handoff.ts','t3/src/handoff.css',
     't3/src/handoff.test.ts','t3/src/handoff.browser.test.tsx',
+    't3/src/PortfolioPanel.tsx','t3/src/ProjectPortfolio.tsx','t3/src/Portfolio.browser.test.tsx','t3/src/portfolio.ts','t3/src/portfolio.css',
+    't3/src/portfolio.test.ts','t3/src/PortfolioBridge.browser.test.tsx',
     't3/src/Board.tsx','t3/src/boardState.ts','t3/src/boardBridge.ts','t3/src/board.css',
     't3/src/board.test.ts','t3/src/Board.browser.test.tsx',
     't3/src/collaboration.ts','t3/src/collaboration.test.ts','t3/src/collaboration.css','t3/src/Collaboration.browser.test.tsx',

@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-> **[1.5.0 · 并行开发与角色用量](docs/dynamic-dev/HOST.md)**　开发版。预览分工和写入范围，核对工作树成果，合并后重新验证。在任务看板查看开发分工的实报、估算和缺失记录。[更新记录](CHANGELOG.md) · [安装与回退](docs/PANEL-SETUP.md)
+> **[1.5.1 · 多项目总览与并行开发](docs/dynamic-dev/HOST.md)**　开发版。预览分工和写入范围，核对工作树成果，合并后重新验证。在任务看板查看开发分工的实报、估算和缺失记录。[更新记录](CHANGELOG.md) · [安装与回退](docs/PANEL-SETUP.md)
 
 在 T3 Code 里，给同一个项目开几条各有分工的对话。你可以在左边问设计师小岚「双语字幕怎样排版更清晰？」，同时在右边问前端开发阿泽「拖动字号滑块时，怎么实时预览？」两边各自保留历史，主对话可以继续讨论整个播放器的进度。
 
@@ -15,12 +15,16 @@
 - **T3 角色面板**是非官方的桌面自定义前端。你可以创建角色、选择模型、整理长期记忆，在 T3 原生会话里收发消息。
 - **`bot` 命令行**用于预览主控、编码和审查的模型分工，记录任务和验收依据，检索项目经验。打开配套的 `bot-panel.html` 可离线查看虚构任务。
 
+### 1.5.1 · 在同一窗口查看多个项目
+
+逐个连接任务看板，选择 **项目总览 → 加入项目总览**。集中查看阻塞、待办和可验收成果，在本机生成日报。项目可随时撤回，转交只生成待确认的草稿。[操作说明](docs/COLLABORATION.md)
+
 ## 安装角色面板
 
 以下步骤适用于 Windows。已有 T3 Code 桌面版的用户只需构建自定义前端，无需安装 `bot` 命令行或迁移任务库。
 
 1. 准备 Git、PowerShell 7、Node.js 和 pnpm。首次构建需要联网下载 T3 Code 源码和依赖。建议使用 Node.js 26.14.0 和 pnpm 12.26.0。构建器会根据桌面版本[选择固定的上游提交](docs/PANEL-SETUP.md)。
-2. 使用本机的 1.5.0 源码，或对照配套的 `SHA256SUMS.txt` 核实本地构建的 `bot-1.5.0-t3.zip` 后完整解压。
+2. 使用本机的 1.5.1 源码，或对照配套的 `SHA256SUMS.txt` 核实本地构建的 `bot-1.5.1-t3.zip` 后完整解压。
 3. 双击解压后的 `bot\t3\Build-Panel.cmd`，或运行本机源码里的 `t3\Build-Panel.cmd`。等待检查和构建完成，记下输出的 `dist` 路径。
 4. 在 T3 Code 桌面版按 **Alt → View → Use Custom Frontend…**，选择脚本实际输出的 `dist` 目录。确认来源可信后再允许加载。自定义前端在桌面应用的权限下运行。
 5. 打开一个已绑定项目的主对话，点击标题栏的 **Bot**。如果没有看到入口，确认选中的目录里有 `index.html`，并回到普通项目对话。临时草稿和弹出窗口不显示入口。
@@ -60,7 +64,7 @@ pwsh -NoProfile -File .\t3\Build-Frontend.ps1 -BuildDirectory "$HOME\T3-Code-Bot
 
 - 阿泽能看到获准的当前值和来源。小岚的私人偏好、其他项目决定和旧规则不会随之交给阿泽。让小岚自己跨项目使用偏好是另一项选择。
 - 点 **核对来源与范围** 查看命中原因和省略情况。同名项目规则有冲突时，先选择本次采用哪一条。更正需要确认，项目值删除前可预览并继续屏蔽同名跨项目值。
-- 选择永久遗忘会清理当前条目、历史和对应的受管迁移备份。已发送的 T3 历史、收到的摘录和离线副本仍在。1.5.0 沿用 1.4.0 的[项目知识](docs/KNOWLEDGE.md)和档案格式。使用统一档案前先看[升级和恢复说明](docs/ARCHIVE.md)。
+- 选择永久遗忘会清理当前条目、历史和对应的受管迁移备份。已发送的 T3 历史、收到的摘录和离线副本仍在。1.5.1 沿用 1.4.0 的[项目知识](docs/KNOWLEDGE.md)和档案格式。使用统一档案前先看[升级和恢复说明](docs/ARCHIVE.md)。
 
 ### 让几位角色一起讨论
 
@@ -97,7 +101,7 @@ pwsh -NoProfile -File .\t3\Build-Frontend.ps1 -BuildDirectory "$HOME\T3-Code-Bot
 
 ## 离线试用命令行
 
-准备 **Node.js 24.2 或更高版本**。核实配套的 `bot-1.5.0.zip` 并进入解压后的 `bot` 目录，或直接进入仓库根目录。以下示例使用虚构数据，无需 `npm install`、T3 账号或模型密钥。
+准备 **Node.js 24.2 或更高版本**。核实配套的 `bot-1.5.1.zip` 并进入解压后的 `bot` 目录，或直接进入仓库根目录。以下示例使用虚构数据，无需 `npm install`、T3 账号或模型密钥。
 
 ```powershell
 node src/bot.mjs --version
@@ -127,7 +131,7 @@ node src/bot.mjs use review kite/glide-1 --from demo
 | 在独立目录记录第一项任务，查看进度和验收依据 | [任务记录](docs/dynamic-dev/TASKS.md) · [任务面板](docs/dynamic-dev/PILOT.md) |
 | 安装本机命令、迁移旧版 `dynamic-dev` 数据 | [安装步骤](docs/dynamic-dev/INSTALL.md) · [回退手册](docs/dynamic-dev/ROLLBACK.md) |
 
-需要独立的 Windows 实时任务窗口时，可使用配套的 `bot-1.5.0-win-x64.zip`。它包含已编译的任务面板，运行窗口需要 .NET Framework 和 WebView2 Runtime。请用同一份任务库协调同一个项目的写入。
+需要独立的 Windows 实时任务窗口时，可使用配套的 `bot-1.5.1-win-x64.zip`。它包含已编译的任务面板，运行窗口需要 .NET Framework 和 WebView2 Runtime。请用同一份任务库协调同一个项目的写入。
 
 ## 开发与测试
 
