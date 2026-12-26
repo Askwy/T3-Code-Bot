@@ -134,11 +134,11 @@ export type TaskStatus = Snapshot & {
 type Results = {
   'request.start': { artifact: string }
   'request.status': TaskStatus
-  'attempt.reserve': { attempt: TaskAttempt }
-  'attempt.record': { attempt: TaskAttempt }
+  'attempt.reserve': { attempt: TaskAttempt; validatedTree?: string }
+  'attempt.record': { attempt: TaskAttempt; validatedTree?: string }
   'decision.open': { decision: TaskDecision }
   'decision.answer': { decision: TaskDecision }
-  'evidence.add': { evidence: TaskEvidence }
+  'evidence.add': { evidence: TaskEvidence; validatedTree?: string }
   'request.report': { report: RecordedReport }
   'request.checkpoint': { progress: Progress }
   'request.cancel': { outcome: { reason: string } }

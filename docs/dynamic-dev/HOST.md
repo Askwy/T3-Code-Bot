@@ -24,6 +24,43 @@
 4. 发送 `host.dispatch`。只有 `reused=false`、`mayDispatch=true` 且 `action` 完整的首次回执才可以发出一次对应的派工。之后按本次操作标识与真实返回的宿主标识登记回执。
 5. 收到宿主完成通知后再核对最终运行状态。复核成果、测试和独立审查后，按 P2 的 `evidence.add`、`delivery.check` 和 `request.finish` 完成交付。模型回答或线程空闲本身都不会自动完成验收。
 
+### 1.5.0 · 并行修改同一个项目
+
+继续使用上面的同一份 v4 任务记录。普通会话仍只绑定工程根。这里的每个步骤是一次单独授权的 T3 子任务，主控是唯一整合人。预检需要本机 Git 支持 `merge-tree --write-tree --merge-base` 和 `--no-lazy-fetch`。先用临时仓库跑 `node --test test/parallel-git.test.mjs` 验证。
+
+**先核对计划**。将下列字段合入工程外的授权文件。使用当前的完整基线提交、主控身份和已批准的实际模型。读取范围为整个项目，可写项逐个列出，必须属于建任务时的成果清单。依赖在前，后续步骤用 `after` 引用。依赖只约束执行次序，每棵树仍从同一提交出发。若需要前一步的文件，请先整合，再以新基线开下一项任务。
+
+```json
+{
+  "parallel": {
+    "base": "<完整提交号>",
+    "integrator": "current-t3-controller",
+    "read": "project",
+    "jobs": [
+      {"step":"layout","writes":["src/layout.ts"],"model":{"instanceId":"writer","model":"guide","options":{}},"after":[]},
+      {"step":"preview","writes":["src/preview.ts"],"model":{"instanceId":"writer","model":"guide","options":{}},"after":[]}
+    ]
+  },
+  "warn": {"project":{"calls":20,"costUsd":5},"implement":{"tokens":80000}}
+}
+```
+
+1. 用 `bot host plan 需求号 --home 库 --root 项目 --policy 授权文件` 查看分工、依赖和预算。它不预留调用。多个任务要写同一文件时，改为唯一负责人或串行处理。确认并发上限允许同时运行。
+2. 仅当可信适配器确实能约束独立工作树和文件范围时，在原有 `destination` 中加 `worktree`，包含 `isolated: true`、`enforced: true`、相同的 `base`、`read: "project"` 和该步规范化、已排序的 `writes`。这些是宿主的实测条件，不能由角色或提示词自报。原生 Worktree 单独提供检出目录，不能证明逐文件隔离。没有实施手段时停在计划。对每一步用原 `host.dispatch` 和 `role: "implement"`。仅首次动作带有 `isolation: "worktree"`。沿用下方绑定、观察和取消流程。
+3. 首次确认运行时，在受信的 `host.bind` 或 `host.observe` 宿主回执中包含 `worktreePath`，同时核对任务、子线程和基线。工作树必须已经登记，HEAD 仍在起始提交。没有检出信息时允许记录任务号用于停止，但不能直接用终态补认。成功终态再带同一路径和 `headCommit` 完整号。主控核对实际子任务身份、检出目录与已固化的工作树指纹，再在授权文件的顶层 `results` 数组中逐项提供 `step, dispatchId, taskId, workerId, base, worktree, commit`。工作区须为同仓库已登记的独立绝对路径，提交须是完整编号。提交 `host.integrate`，输入 `{}`。它仅生成 Git 预合并对象和文件清单。若 `preview.ready` 为假，查看 `preview.conflicts` 的文件及责任人，保留用户内容和工作区。修正后重新确认一切回执，以新操作号重做预检。
+4. 主控复核 `git diff 基线 预合并树` 和各项提交，确认没有写入者后，按项目约定手工合并并提交。禁止覆盖用户改动。用 `host.accept` 和 `{"previewId":"预合并操作号","tree":"预合并树号"}` 比对主目录实际提交及干净状态。这一步只确认整合。查询 `request.status` 获取新成果版本。
+5. 每个验收项重新 `attempt.reserve`，运行实际检查后用 `attempt.record` 登记，再用 `evidence.add` 关联新的 `attemptId`、命令、退出码及证据位置。预留、成功结算、登记证据和交付时都会核对整合树。发现验证时版本不符后，该次执行永久失效。恢复文件不能复用这次通过记录。若仍在运行，先核实停止，登记失败或停止回执，再为同一步骤预留下一次验证。高风险仍需独立审查。检查 `delivery.check` 和 `request.finish`。失败或未覆盖的项分别处理。检查范围内的文件变化、未跟踪文件或目录树不一致都会阻止验收。
+
+**停止和保留**。排队项没有执行者才可取消。已预留但未绑定的操作先按原调用号核对，已绑定的运行或待审批项逐项请求停止并等完整终态。已失联的写入者须人工核对。可用 `bot host recover` 找到原派工号、执行者、基线、范围、观察时间和最后一次整合记录。工具不会推送、清理或删除工作树。先核实写入者已停止、成果已保存且与实际整合一致，再由主控处理原工作区。取消后也要保留未合并成果。
+
+### 1.5.0 · 查看用量和预算
+
+`bot host recover 需求号 --home 库 --root 项目` 的 `usage` 给出同一任务库内当前用户、项目及根目录的累计值，以及当前需求及各开发分工、执行者的观测记录。仅汇总已登记的 T3 和原生尝试。调用指已绑定的任务或具备执行者身份的原生尝试，未知结果可能与已绑定调用重叠。所有预留都占次数预算，重试保留历史。
+
+可信主控可随已核实的终态 `host.bind` 或 `host.observe` 在信封顶层附加一次 `meter`，也可在任务关闭前用 `host.usage` 的 `input` 补录 `dispatchId` 与 `meter`。用量须来自同一任务和回合，单次为该回合累计值。示例为 `{"taskId":"task-1","runId":"run-1","source":"reported","tokens":2400,"queueMs":10,"waitMs":500,"runMs":2000}`。估算整条使用 `source: "estimated"`。未知字段省略，费用以 `costUsd` 表示，按美元小数点后八位累计。实际与估算分列，`missing` 记录缺失次数。观察跨度从最早预留到最晚状态更新，执行耗时按次累计。重试次数不代表质量。`quality` 按成果版本列出工具未覆盖的验收项、失败和其他证据编号、重测次数与已交付结论。用 `request.status` 的 `evidence` 对照原因和证据位置。
+
+`warn` 是项目或分工累计预警，在本次派工回执的 `warnings` 返回阈值或缺失提醒。调用按含本次的预留次数，Token 与金额按已有实报加估算。硬性 `maxTokens` 或 `maxCost` 无法事前保证时拒绝发出新动作。已有结果仍可回读和整理。
+
 ### 两种通道
 
 | 通道 | 实际目标 | 发起与停止 | 结果核对 |

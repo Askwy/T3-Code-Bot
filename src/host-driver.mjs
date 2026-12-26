@@ -26,7 +26,7 @@ function own(obj, key) {
 const keys = {
   delegate_task: ['taskId', 'childThreadId', 'childRunId', 'providerInstanceId', 'model', 'executedModel',
     'status', 'workState', 'hasPendingChildRuns', 'hasPendingQuestion', 'pendingApproval', 'waitTimedOut',
-    'latestTerminalRunId', 'latestTerminalStatus'],
+    'latestTerminalRunId', 'latestTerminalStatus', 'worktreePath', 'headCommit'],
   t3_thread_send: ['threadId', 'runId', 'taskId', 'delivery', 'status'],
   task_cancel: ['taskId', 'status'],
   t3_thread_interrupt: ['threadId', 'runId', 'status'],
@@ -70,7 +70,8 @@ function summary(entry) {
   const { op, operationId, requestId, revision, reused, clientRequestId, attemptId, attempt, hostRunId } = entry
   const stop = op === 'host.cancel' ? entry.action?.args : null
   return {
-    op, operationId, requestId, revision, reused, clientRequestId, attemptId: attemptId ?? attempt?.id,
+    op, operationId, requestId, revision, reused, clientRequestId,
+    ...(entry.warnings?.length && { warnings: entry.warnings }), attemptId: attemptId ?? attempt?.id,
     attemptState: attempt?.state, taskId: attempt?.taskId ?? stop?.taskId ?? stop?.runId,
     workerId: attempt?.workerId ?? stop?.threadId, runId: hostRunId ?? stop?.runId,
     planState: entry.plan?.state, verification: entry.verification, action: null, mayDispatch: false,

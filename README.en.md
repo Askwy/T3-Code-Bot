@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-> **[1.4.1 local development build · Meeting room](docs/COLLABORATION.md#meeting)** · Unpublished. Set round and call limits for an automatic discussion or approve each step yourself. Switch between the roundtable, group chat and a comparison of two replies. [Changelog](CHANGELOG.md) · [Setup and rollback](docs/PANEL-SETUP.md)
+> **[1.5.0 · Parallel tasks and usage](docs/dynamic-dev/HOST.md)** · Development build. Review assignments and file scopes, check independent Git worktrees, and retest the integrated commit. The board separates reported usage from estimates and missing data. [Changelog](CHANGELOG.md) · [Setup and rollback](docs/PANEL-SETUP.md)
 
 Work with several AI roles in one T3 Code project. Ask a designer how to lay out bilingual subtitles in one pane and a developer how to preview font changes in the other. Each role keeps its own conversation history, leaving the main thread free for decisions about the player as a whole.
 
@@ -20,7 +20,7 @@ You can use either part of the project on its own.
 These steps cover **Windows with T3 Code Desktop**. You can build and load the panel without installing the CLI or migrating a task database. The panel uses Chinese labels, so this guide includes the labels you’ll see on screen.
 
 1. Install Git, PowerShell 7, Node.js, and pnpm. The first build downloads T3 Code and its dependencies. For a matching toolchain, use Node.js 26.14.0 and pnpm 12.26.0, and review [how the build selects a pinned T3 Code revision](docs/PANEL-SETUP.md).
-2. Use the local 1.4.1 source tree, or verify the locally built `bot-1.4.1-t3.zip` against the accompanying `SHA256SUMS.txt` and extract it in full.
+2. Use the local 1.5.0 source tree, or verify the locally built `bot-1.5.0-t3.zip` against the accompanying `SHA256SUMS.txt` and extract it in full.
 3. Double-click `bot\t3\Build-Panel.cmd` in the extracted folder, or `t3\Build-Panel.cmd` in your local source tree. Wait for the checks and build to finish. The script prints the path to the new `dist` folder.
 4. In T3 Code Desktop, press **Alt** and choose **View → Use Custom Frontend…**. Select the `dist` folder printed by the build script. Only load a build you trust. A custom frontend runs with the desktop app’s permissions.
 5. Open a regular project conversation and click **Bot** in the title bar. If the button is missing, check that the folder you selected contains `index.html`. The button is hidden in scratch chats and pop-out windows.
@@ -60,7 +60,7 @@ To connect, use the matching local CLI and run `bot board serve --binding ... --
 
 - Aze can use the current value and its source in this project. Xiaolan’s private notes, replaced versions and history stay with Xiaolan. Sharing a preference with the same role across projects requires a separate confirmation.
 - Click **核对来源与范围** to see why each note matched and how many entries were skipped. Choose between conflicting rules for one turn. A project note takes precedence over a shared one with the same key. Before removing the project note, review the fallback and choose whether to keep it hidden.
-- Permanent erasure clears that note, its replacement history and matching managed backups. T3 messages, independent exports and copies already received by others remain. Version 1.4.1 retains the 1.4.0 [project knowledge](docs/KNOWLEDGE.md) and archive format. Review [archive migration and recovery](docs/ARCHIVE.md) before upgrading.
+- Permanent erasure clears that note, its replacement history and matching managed backups. T3 messages, independent exports and copies already received by others remain. Version 1.5.0 retains the 1.4.0 [project knowledge](docs/KNOWLEDGE.md) and archive format. Review [archive migration and recovery](docs/ARCHIVE.md) before upgrading.
 
 ### Discuss a decision with several roles
 
@@ -97,7 +97,7 @@ Each model turn creates a separate supervised T3 thread. T3 cannot enforce read-
 
 ## Try the CLI offline
 
-Use **Node.js 24.2 or later**. Extract the local `bot-1.4.1.zip` and enter the extracted `bot` folder, or run these commands from the repository root. The demos use fictional data and require no dependency installation, T3 account, or API key.
+Use **Node.js 24.2 or later**. Extract the local `bot-1.5.0.zip` and enter the extracted `bot` folder, or run these commands from the repository root. The demos use fictional data and require no dependency installation, T3 account, or API key.
 
 ```powershell
 node src/bot.mjs --version
@@ -135,7 +135,7 @@ The following guides are in Chinese.
 | Record a task in a separate data directory and inspect its progress and acceptance evidence | [Task records](docs/dynamic-dev/TASKS.md) · [Task dashboard](docs/dynamic-dev/PILOT.md) |
 | Install local commands or migrate an existing `dynamic-dev` database | [Installation](docs/dynamic-dev/INSTALL.md) · [Rollback](docs/dynamic-dev/ROLLBACK.md) |
 
-For a standalone live task dashboard, use the matching `bot-1.4.1-win-x64.zip`. It includes the compiled dashboard, which requires .NET Framework and WebView2 Runtime. Use one task database to coordinate writes to a given project.
+For a standalone live task dashboard, use the matching `bot-1.5.0-win-x64.zip`. It includes the compiled dashboard, which requires .NET Framework and WebView2 Runtime. Use one task database to coordinate writes to a given project.
 
 ## Development and testing
 

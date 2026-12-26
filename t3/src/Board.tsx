@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Bell, Check, ChevronRight, ClipboardList, FilePenLine, Plus, RefreshCw, Search, X } from "lucide-react";
 import type { BotPlace } from "./entry";
+import type { Meter, RoleUsage } from "./boardState";
 import type { Vault } from "./storage";
 import { bindingFor } from "./ArchiveDialog";
 import { acceptanceNames, alertNames, attemptNames, boardKey, draftFields, loadBoard, taskNames,
@@ -284,6 +285,8 @@ function TaskDetails({task:t,vault}:{task:BoardTask;vault:Vault}){
       <span>执行<b>{last?attemptNames.get(last.state)??"待核实":"未记录"}</b></span>
       <span>验收<b data-tone={outcome==="verified"?"done":outcome==="pending"?"plain":"warn"}>{acceptanceNames[outcome]}</b></span>
     </div>
+    {t.ready&&<p>当前成果已通过检查，等待主控验收。</p>}
+    {t.roleUsage?.length?<Usage roles={t.roleUsage}/>:null}
     {t.detail&&<p>{t.detail}</p>}
     <dl>{facts.map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value||"未提供"}</dd></div>)}</dl>
     {!!attempts.length&&<details><summary>执行尝试 · {attempts.length}</summary>
@@ -294,6 +297,24 @@ function TaskDetails({task:t,vault}:{task:BoardTask;vault:Vault}){
       {outcome==="pending"&&<small>当前版本待检查。历史记录不计作本次验收通过。</small>}
     </details>
   </>;
+}
+function Usage({roles}:{roles:RoleUsage[]}){
+  const names={implement:"编码",review:"审查",other:"其他"};
+  const show=(n:number|null,unit:string)=>n===null?"未知":n.toLocaleString("zh-CN",{maximumFractionDigits:8})+unit;
+  const line=(m:Meter)=>[
+    "Token "+show(m.tokens,""),"费用 "+show(m.costUsd," 美元"),
+    "排队 "+show(m.queueMs," ms"),"等待用户 "+show(m.waitMs," ms"),"执行 "+show(m.runMs," ms"),
+  ].join(" · ");
+  return <details><summary>角色用量与耗时</summary>
+    {roles.map(r=><div key={r.role}>
+      <b>{names[r.role]} · 已发出 {r.calls} 次 · 观察跨度 {show(r.observedMs," ms")}</b>
+      <p>预留 {r.reserved} · 待核实 {r.unknown} · 失败 {r.failed} · 停止 {r.stopped} · 再次尝试 {r.rework}</p>
+      <p>实报 · {line(r.reported)}</p>
+      <p>估算 · {line(r.estimated)}</p>
+      <p>缺少 Token 记录 {r.missing.tokens} 次 · 缺少费用记录 {r.missing.costUsd} 次</p>
+    </div>)}
+    <small>只汇总已登记的执行。观察跨度从首次预留到最近回执，执行耗时按次累计。</small>
+  </details>;
 }
 function Inbox({view,filter,choose,control,onOpen,openTask}:{
   view:View;filter:string;choose:(key:string)=>void;control:Control;onOpen:(id:string)=>void;openTask:(id:string)=>void;

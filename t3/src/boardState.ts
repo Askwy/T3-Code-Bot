@@ -6,7 +6,15 @@ export type TaskDraft = {id: string; title: string; detail: string; source: stri
 export type NativeAlert = {id:string; title:string; detail:string; updated:number;
   kind:"approval"|"question"|"unknown"|"failure"|"delivered"};
 export type BoardEvent = NativeAlert & { key:string; channel:"native"|"board" };
+export type Meter=Record<"tokens"|"costUsd"|"queueMs"|"waitMs"|"runMs",number|null>;
+export type RoleUsage={
+  role:"implement"|"review"|"other"; calls:number; reserved:number; unknown:number;
+  failed:number; stopped:number; rework:number; observedMs:number;
+  reported:Meter; estimated:Meter; missing:Meter;
+};
 export type BoardTask = {
+  ready?:boolean; usage?:{calls:number;unknown:number;tokens:number|null;costUsd:number|null};
+  roleUsage?:RoleUsage[];
   id:string; title:string; detail?:string; source?:string; updated:number;
   state:"queued"|"active"|"waiting"|"completed"|"cancelled"|"registered";
   owner?:string; step?:string; blocker?:string; next?:string; scope?:string[]; decisionId?:string;
@@ -35,9 +43,27 @@ const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&
 function uniqueIds(records:{id:string}[]) {
   return new Set(records.map(item=>item.id)).size===records.length;
 }
+const count=(v:unknown)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
+const price=(v:unknown)=>typeof v==="number"&&Number.isFinite(v)&&v>=0;
+function usageOK(v:unknown){
+  return record(v)&&count(v.calls)&&count(v.unknown)&&(v.tokens===null||count(v.tokens))&&
+    (v.costUsd===null||price(v.costUsd));
+}
+function meterOK(v:unknown,missing=false){
+  return record(v)&&["tokens","costUsd","queueMs","waitMs","runMs"].every(k=>
+    missing?count(v[k]):v[k]===null||(k==="costUsd"?price(v[k]):count(v[k])));
+}
+function roleUsageOK(v:unknown){
+  return record(v)&&(v.role==="implement"||v.role==="review"||v.role==="other")&&
+    ["calls","reserved","unknown","failed","stopped","rework","observedMs"].every(k=>count(v[k]))&&
+    meterOK(v.reported)&&meterOK(v.estimated)&&meterOK(v.missing,true);
+}
 function taskOK(row:unknown):row is BoardTask {
   return record(row) && idOK(row.id) && validText(row.title,8192) && !!row.title.trim() &&
     typeof row.state==="string" && Object.hasOwn(taskNames,row.state) && timestamp(row.updated) &&
+    (row.ready===undefined||typeof row.ready==="boolean")&&
+    (row.usage===undefined||usageOK(row.usage))&&
+    (row.roleUsage===undefined||(Array.isArray(row.roleUsage)&&row.roleUsage.length<=3&&row.roleUsage.every(roleUsageOK)))&&
     (row.decisionId===undefined||idOK(row.decisionId)) &&
     ["detail","source","owner","step","blocker","next","artifact"].every(key=>
       row[key]===undefined||validText(row[key],65536)) &&

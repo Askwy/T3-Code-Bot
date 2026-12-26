@@ -11,6 +11,15 @@ const draft={id:"a".repeat(32),title:"字幕调整",detail:"拖动时预览字�
 const task:BoardTask={id:"t1",title:"预览",state:"active",updated:12,
   attempts:[{id:"a1",state:"succeeded",updated:10}]};
 
+test("W04 · 用量缺失保持未知，非法金额及可验收标记无法通过解析",()=>{
+  const usage={calls:1,unknown:1,tokens:null,costUsd:null};
+  const snapshot=(row:unknown)=>parseSnapshot({storeId,ledgerId,updated:12,tasks:[row]});
+  assert.equal(snapshot({...task,usage}).tasks[0]?.usage?.costUsd,null);
+  assert.throws(()=>snapshot({...task,ready:1}));
+  assert.throws(()=>snapshot({...task,usage:{...usage,costUsd:-1}}));
+  assert.throws(()=>snapshot({...task,roleUsage:[{role:"implement"}]}));
+});
+
 test("C02 · 同一草案不能重复登记，丢回执恢复后仍保持原编号与内容",()=>{
   const edit={op:"reserve" as const,draft,expected:null,storeId,ledgerId};
   const reserved=updateBoard(emptyBoard(key),edit);

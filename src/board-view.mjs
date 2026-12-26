@@ -1,4 +1,6 @@
 import { normalizePaths, snapshotArtifact } from './artifacts.mjs'
+import { meteredAttempts, summarizeUsage } from './usage.mjs'
+import { checkIntegration } from './parallel.mjs'
 import { attemptsFor } from './attempts.mjs'
 import { boardQueries, checkedText } from './board-read.mjs'
 import { decisionsFor } from './decisions.mjs'
@@ -41,20 +43,25 @@ function evidenceLine(item, artifact, display) {
 
 // Recompute the v4 verdict against the files in the *bound* root. Neither an
 // attempt's success nor a historical finish is proof about today's contents.
-function acceptance(db, row, userId, artifact, attempts, decisions) {
-  if (!artifact) return 'pending'
+function acceptance(db, row, root, userId, artifact, attempts, decisions) {
+  const pending = { verdict: 'pending', ready: false }
+  if (!artifact) return pending
   const criteria = JSON.parse(row.criteria)
   const previous = db.prepare('SELECT previous_owner FROM transfers WHERE request=?').all(row.id)
   const check = deliveryCheck(db, row, { artifact, criteria, userId, attempts, decisions,
     implementers: previous.map(item => item.previous_owner) })
-  if (check.blockers.some(b => b.code === 'TOOL_FAILED' || b.code === 'REVIEW_FAILED')) return 'failed'
-  if (!check.ready || row.state !== 'completed' || row.delivered !== artifact ||
-      attempts.some(a => unfinished.has(a.state)) || pendingSwitch(db, row.id)) return 'pending'
+  checkIntegration(db, row, root, artifact, attempts, check)
+  if (check.blockers.some(b => b.code === 'TOOL_FAILED' || b.code === 'REVIEW_FAILED')) {
+    return { verdict: 'failed', ready: false }
+  }
+  if (!check.ready || attempts.some(a => unfinished.has(a.state)) || pendingSwitch(db, row.id)) return pending
+  if (row.state === 'active') return { verdict: 'pending', ready: true }
+  if (row.state !== 'completed' || row.delivered !== artifact) return pending
   const items = JSON.parse(row.deliveredItems)
   if (!Array.isArray(items) || items.length !== check.items.length || !check.items.every((item, i) =>
     ['criterion', 'status', 'evidenceId', 'reviewEvidenceId', 'decisionId'].every(key =>
-      items[i]?.[key] === item[key]))) return 'pending'
-  return check.gaps.length ? 'gap' : 'verified'
+      items[i]?.[key] === item[key]))) return pending
+  return { verdict: check.gaps.length ? 'gap' : 'verified', ready: false }
 }
 
 const stages = { queued: '排队中', active: '进行中', waiting: '等待确认', completed: '已完成', cancelled: '已取消' }
@@ -81,7 +88,7 @@ function progress(db, row, attempts, decisions, report, display) {
   if (pendingSwitch(db, row.id)) return { ...info, blocker: '配置变更待核实', next: '由主控核对配置' }
   if (open.length) {
     const uncertain = open.some(a => a.state !== 'running')
-    return { ...info, blocker: uncertain ? '执行结果待核实' : '执行尚未结束', next: '由主控核对宿主回执' }
+    return { ...info, ...(uncertain && { blocker: '执行结果待核实' }), next: '由主控核对宿主回执' }
   }
   const handoff = report?.handoff
   if (handoff) {
@@ -114,7 +121,14 @@ function projectTask(db, row, root, userId, versions, check) {
   }
   const proofs = db.prepare('SELECT kind,criterion,summary,passed,artifact FROM bot_evidence WHERE request=? ORDER BY position')
     .all(row.id)
-  const verdict = acceptance(db, row, userId, artifact, attempts, decisions)
+  const { verdict, ready } = acceptance(db, row, root, userId, artifact, attempts, decisions)
+  const metered = meteredAttempts(db, row.id, attempts)
+  const usage = summarizeUsage(metered)
+  const roleUsage = Array.from(Map.groupBy(metered, a => a.role), ([role, entries]) => {
+    const u = summarizeUsage(entries)
+    return { role, calls: u.calls, reserved: u.reserved, unknown: u.unknown, failed: u.failed, stopped: u.stopped,
+      rework: u.rework, observedMs: u.observedMs, reported: u.reported, estimated: u.estimated, missing: u.missing }
+  })
   const info = progress(db, row, attempts, decisions, report, display)
   if (!artifact) info.blocker ??= '无法核对当前成果版本'
   else if (row.delivered && row.delivered !== artifact) info.blocker = '交付后成果已变化，需重新验证'
@@ -126,6 +140,9 @@ function projectTask(db, row, root, userId, versions, check) {
     id: recordId(row.id), title: display(row.goal), source: '本机 v4 任务库',
     state: row.state, updated: timestamp(row.updated), ...info, scope, ...(artifact && { artifact }),
     attempts: attempts.map(a => ({ id: recordId(a.id), state: a.state, updated: timestamp(a.updated) })),
+    ready, ...(roleUsage.length && { roleUsage, usage: { calls: usage.calls, unknown: usage.unknown + usage.reserved,
+      tokens: usage.missing.tokens || usage.estimated.tokens !== null ? null : usage.reported.tokens,
+      costUsd: usage.missing.costUsd || usage.estimated.costUsd !== null ? null : usage.reported.costUsd } }),
     acceptance: verdict, evidence: proofs.map(proof => evidenceLine(proof, artifact, display)),
   }
 }
