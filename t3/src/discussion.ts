@@ -15,6 +15,7 @@ import { verifyArchive } from "./archive";
 export type DiscussionInput = {
   place: BotPlace; roleId: string; model: BotModel; text: string;
   operationId: string; signal: AbortSignal; readOnly?: boolean; expectedRevision?: string;
+  canSend?: () => boolean;
 };
 type Code = "NOT_SENT" | "FAILED" | "STOPPED" | "UNKNOWN";
 function issue(code:Code,message:string) {return Object.assign(new Error(message),{code})}
@@ -23,7 +24,8 @@ const busyStatuses=new Set(["preparing","queued","starting","running","waiting"]
 
 // Read only the local, visible answer for the first run created by this operation.
 // Never read another turn, a hidden tool result, or an inherited message.
-export function observeDiscussion(scope:BotThreadScope,data:OrchestrationV2ThreadProjection) {
+export function observeDiscussion(scope:BotThreadScope,data:OrchestrationV2ThreadProjection,
+  expected?:Pick<DiscussionInput,"text"|"model">) {
   const binding=scope.binding;
   if(!binding||!validBotTarget(scope,data.thread)||
       data.thread.modelSelection.instanceId!==binding.instanceId)return null;
@@ -33,13 +35,32 @@ export function observeDiscussion(scope:BotThreadScope,data:OrchestrationV2Threa
   if(!run)return null;
   const items=data.visibleTurnItems.filter(({sourceThreadId,visibility,item})=>
     visibility==="local"&&sourceThreadId===scope.threadId&&item.threadId===scope.threadId&&item.runId===run.id);
-  if(!items.some(({item})=>item.type==="user_message"&&item.messageId===binding.firstMessageId))return null;
+  const inputs=items.flatMap(({item})=>item.type==="user_message"?[item]:[]);
+  const prompt=inputs.find(i=>i.messageId===binding.firstMessageId);
+  if(!prompt)return null;
+  const messages=data.messages.filter(m=>m.threadId===scope.threadId&&m.runId===run.id);
+  const original=messages.find(m=>m.id===binding.firstMessageId&&m.role==="user");
+  // A user can steer an already running turn in a separate T3 window. Such
+  // a reply is no longer the result of the meeting's approved prompt alone.
+  const text=prompt.text||original?.text;
+  const options=run.modelSelection.options??[];
+  const approved=Object.entries(expected?.model.options??{});
+  if(inputs.length!==1||messages.some(m=>m.role==="user"&&m.id!==binding.firstMessageId)||
+    prompt.attachments.length||original?.attachments.length||prompt.context||original?.context||
+    (original&&original.text!==text)||run.modelSelection.instanceId!==binding.instanceId||
+    (expected&&(text!==expected.text||run.modelSelection.model!==expected.model.model||
+        options.length!==approved.length||approved.some(([key,value])=>!options.some(o=>o.id===key&&o.value===value))||
+        data.thread.modelSelection.model!==expected.model.model)))throw unresolved();
   let answer="";
   if(run.status==="completed"){
+    let final=false;
     for(const {item} of items){
-      if(item.type!=="assistant_message"||item.streaming||item.status!=="completed")continue;
-      const text=item.text || data.messages.find(m=>m.id===item.messageId&&m.threadId===scope.threadId)?.text;
-      if(text?.trim())answer=text.trim();
+      if(item.type!=="assistant_message"||item.streaming||item.status!=="completed"||
+          item.delivery==="async"||item.phase==="partial_answer"||item.phase==="commentary")continue;
+      // Providers without phases expose their answer as a plain settled message.
+      if(final&&item.phase!=="final_answer")continue;
+      const body=item.text||messages.find(m=>m.role==="assistant"&&m.id===item.messageId&&!m.streaming)?.text;
+      if(body?.trim()){answer=body.trim();final=item.phase==="final_answer"}
     }
   }
   return {run,answer};
@@ -93,7 +114,8 @@ export async function discuss(input:DiscussionInput):Promise<string> {
     }};
     // This is a durable reservation only. It carries neither the prompt nor the answer.
     const write=(state:string)=>localStorage.setItem(key,JSON.stringify({threadId,messageId,state,at:Date.now()}));
-    if(signal.aborted)throw issue("NOT_SENT","已取消排队。");
+    // Recheck the meeting reservation after waiting for archive verification.
+    if(signal.aborted || (input.canSend && !input.canSend()))throw issue("NOT_SENT","已取消排队。");
     try {write("pending")} catch { throw issue("NOT_SENT","无法记录本次讨论，已取消发送。") }
     return new Promise<string>((resolve,reject)=>{
       let done=false,interrupting=false,sent=false;
@@ -118,7 +140,7 @@ export async function discuss(input:DiscussionInput):Promise<string> {
         try{
           const detail=appAtomRegistry.get(detailAtom);
           if(detail.status!=="live"||Option.isNone(detail.data)||Option.isSome(detail.error))return;
-          const receipt=observeDiscussion(scope,detail.data.value);
+          const receipt=observeDiscussion(scope,detail.data.value,input);
           if(!receipt)return;
           // Re-read project, permission, lineage and active run before delivery or interruption.
           const current=verified(scope);
@@ -133,10 +155,16 @@ export async function discuss(input:DiscussionInput):Promise<string> {
             return;
           }
           if(current.busy||current.pending)return;
-          if(run.status==="completed"&&answer)finish(answer,"answered");
+          if(run.status==="completed"){
+            if(answer)finish(answer,"answered");
+            else unknown();
+          }
           else if(run.status==="interrupted"||run.status==="cancelled")finish(issue("STOPPED","已确认停止。"),"stopped");
           else if(run.status==="failed"||run.status==="rolled_back")finish(issue("FAILED","宿主未完成本轮。"),"failed");
-        }catch{/* Wait for a coherent snapshot. A disconnect alone never proves a stop. */}
+        }catch(e){
+          if(e instanceof Error&&"code" in e&&e.code==="UNKNOWN")unknown();
+          // A transient disconnect alone never proves a stop.
+        }
       };
       function abort() {
         if(done)return;

@@ -27,11 +27,11 @@ const scope={...place,roleId:"lan",roomId:operationId,threadId:"fresh",binding:{
   instanceId:"studio",firstMessageId:"question",latestMessageId:"question",roomId:operationId}};
 const turn=(type:string,text:string,source="fresh",run="run")=>({
   visibility:"local",sourceThreadId:source,item:{type,threadId:"fresh",runId:run,
-    messageId:type==="user_message"?"question":"response",text,status:"completed",streaming:false},
+    messageId:type==="user_message"?"question":"response",text,status:"completed",streaming:false,attachments:[]},
 });
 const projection=(status:string)=>({
   thread:{id:"fresh",modelSelection:model},
-  runs:[{ordinal:1,id:"run",providerInstanceId:"studio",threadId:"fresh",userMessageId:"question",status}],
+  runs:[{ordinal:1,id:"run",providerInstanceId:"studio",threadId:"fresh",userMessageId:"question",modelSelection:model,status}],
   visibleTurnItems:[turn("user_message","只选这句"),turn("assistant_message","正确回答"),
     turn("assistant_message","其他会话","other"),turn("assistant_message","其他回合","fresh","other"),
     turn("reasoning","不应显示"),{...turn("assistant_message","其他来源"),visibility:"inherited"}],
@@ -112,4 +112,50 @@ it("C03 核对原始消息和回合归属，排除其他发言人的回答",()=>
   const wrong=projection("completed");
   wrong.runs[0]!.userMessageId="mismatched";
   expect(observeDiscussion(scope,wrong as unknown as Parameters<typeof observeDiscussion>[1])).toBeNull();
+});
+
+it("自动群聊等候本机档案返回期间失去会议写入权，不能再提交原生回合", async()=>{
+  let allowed=true;
+  api.archive.mockImplementationOnce(async()=>{allowed=false});
+  await expect(discuss({...send,canSend:()=>allowed})).rejects.toMatchObject({code:"NOT_SENT"});
+  expect(api.command).not.toHaveBeenCalled();
+  expect(values.size).toBe(0);
+});
+
+it.each(["追加输入","仅消息列表追加","替换原文","提供方模型变化","模型参数变化","过程说明","部分回答","异步通知"])(
+  "原生对话出现%s时不向会议转交结果",async change=>{
+    const data=projection("completed");
+    const first=data.visibleTurnItems[0]!.item,reply=data.visibleTurnItems[1]!.item;
+    if(change==="追加输入")data.visibleTurnItems.push(turn("user_message","另一个窗口的资料"));
+    if(change==="仅消息列表追加")Object.assign(data,{messages:[{id:"extra",threadId:"fresh",runId:"run",role:"user",text:"会外输入"}]});
+    if(change==="替换原文")first.text="改写后";
+    if(change==="提供方模型变化")data.runs[0]!.modelSelection={...model,model:"unapproved"};
+    if(change==="模型参数变化")data.runs[0]!.modelSelection=Object.assign({...model},{options:[{id:"quality",value:"high"}]});
+    if(change==="过程说明")Object.assign(reply,{phase:"commentary"});
+    if(change==="部分回答")Object.assign(reply,{phase:"partial_answer"});
+    if(change==="异步通知")Object.assign(reply,{delivery:"async"});
+    api.lookup.mockImplementation(key=>key==="catalog"?[{instanceId:"studio",models:[{slug:"base"}]}]:
+      {status:"live",data:Option.some(data),error:Option.none()});
+    await expect(discuss(send)).rejects.toMatchObject({code:"UNKNOWN"});
+    expect(JSON.parse(values.get(discussionKey(place,operationId))!).state).toBe("unknown");
+    expect(api.command).toHaveBeenCalledTimes(1);
+  });
+it("只交付首轮本地正式回答，后到的过程与通知不替代它",()=>{
+  const data=projection("completed");
+  Object.assign(data.visibleTurnItems[1]!.item,{phase:"final_answer"});
+  for(const extra of [{phase:"commentary"},{phase:"partial_answer"},{delivery:"async"},{}]){
+    const line=turn("assistant_message","其他文本");Object.assign(line.item,extra);
+    data.visibleTurnItems.push(line);
+  }
+  expect(observeDiscussion(scope,data as unknown as Parameters<typeof observeDiscussion>[1],send)?.answer).toBe("正确回答");
+});
+it("紧凑回执仅从同一回合的原消息还原正文",()=>{
+  const data=projection("completed");
+  for(const {item} of data.visibleTurnItems.slice(0,2))Object.assign(item,{text:"",textOmitted:true});
+  Object.assign(data,{messages:[
+    {id:"question",threadId:"fresh",runId:"run",role:"user",text:send.text,attachments:[]},
+    {id:"response",threadId:"fresh",runId:"other",role:"assistant",text:"其他回合"},
+    {id:"response",threadId:"fresh",runId:"run",role:"assistant",text:"原文",streaming:false},
+  ]});
+  expect(observeDiscussion(scope,data as unknown as Parameters<typeof observeDiscussion>[1],send)?.answer).toBe("原文");
 });

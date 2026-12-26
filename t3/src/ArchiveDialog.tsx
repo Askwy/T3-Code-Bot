@@ -116,7 +116,7 @@ export function ArchiveDialog({scope,onClose,onReady}: Props) {
       <header><Database size={17}/><strong>本机统一档案</strong>
         <button className="t3b-tool" disabled={busy} onClick={onClose} aria-label="关闭档案连接"><X size={16}/></button>
       </header>
-      <p>在本机运行 1.4.0 命令行。将下方参数用于当前项目的 <code>bot archive serve</code> 和 <code>bot role</code> 命令。项目目录必须与这里一致。</p>
+      <p>在本机运行与面板配套的 1.4.1 命令行。将下方参数用于当前项目的 <code>bot archive serve</code> 和 <code>bot role</code> 命令。项目目录必须与这里一致。</p>
       <code className="t3b-binding">{scope.root}</code>
       <input aria-label="项目绑定参数" readOnly value={"--binding "+bindingFor(scope)} onFocus={e=>e.target.select()}/>
       <p>连接码仅在服务运行期间有效，不要粘贴到聊天中。关闭客户端后需重新连接。</p>

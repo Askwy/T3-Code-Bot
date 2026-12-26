@@ -23,12 +23,17 @@ const collaboration = [
 ].map(name => 't3/src/' + name)
 const meetings = [
   'Meeting.tsx', 'meeting.css', 'meetingState.ts', 'meeting.test.ts', 'Meeting.browser.test.tsx',
+  'autoMeeting.ts', 'autoMeeting.test.ts', 'MeetingSetup.tsx', 'MeetingRoom.tsx',
+  'MeetingRecords.tsx', 'meetingJournal.ts', 'meetingJournal.test.ts', 'AutoMeeting.browser.test.tsx',
+  'RoundTable.tsx', 'roundTable.css', 'MeetingCompare.tsx', 'MeetingCompare.browser.test.tsx',
+  'meetingCompare.css', 'meetingDusk.svg',
   'discussion.ts', 'discussion.test.ts',
 ].map(name => 't3/src/' + name)
 const localOnly = [
   'docs/DEVELOPMENT-PLAN.md', 'docs/DEVELOPMENT-PLAN-INTEGRATED.md', 'docs/个人笔记.md',
   'docs/dynamic-dev/review.md', 't3/src/Notes.tsx', 't3/src/settings.private.ts',
-  't3/src/meeting.local.css', 't3/session.log', 't3/.env', 'src/settings.json',
+  't3/src/meeting.local.css', 't3/src/Meeting.prototype.html', 't3/src/Meeting.prototype.tsx',
+  't3/session.log', 't3/.env', 'src/settings.json',
 ]
 const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 const powershell = ['-NoLogo', '-NoProfile', '-NonInteractive']
