@@ -13,12 +13,13 @@ export type RoleUsage={
   reported:Meter; estimated:Meter; missing:Meter;
 };
 export type BoardTask = {
+  integration?:keyof typeof integrationNames;
   ready?:boolean; usage?:{calls:number;unknown:number;tokens:number|null;costUsd:number|null};
   roleUsage?:RoleUsage[];
   id:string; title:string; detail?:string; source?:string; updated:number;
   state:"queued"|"active"|"waiting"|"completed"|"cancelled"|"registered";
   owner?:string; step?:string; blocker?:string; next?:string; scope?:string[]; decisionId?:string;
-  artifact?:string; attempts?:{id:string;state:string;updated?:number}[];
+  artifact?:string; attempts?:{id:string;state:string;updated?:number;stopPending?:boolean}[];
   acceptance?:"pending"|"failed"|"verified"|"gap"; evidence?:string[];
 };
 export type BoardSnapshot = {storeId:string; ledgerId:string|null; tasks:BoardTask[]; updated:number};
@@ -33,6 +34,13 @@ export const attemptNames = new Map([
   ["reserved","已预留"],["not_sent","未发出"],["running","运行中"],["unknown","待核实"],
   ["failed","失败"],["stopped","已停止"],["succeeded","成功"],
 ]);
+export const integrationNames={
+  conflict:"整合有冲突",ready:"待主控整合",pending:"整合待核实",retest:"已整合，待复验",
+  verified:"整合已复验",changed:"整合版本已变",gap:"整合有验收缺口",
+};
+export function attemptLabel(a:{state:string;stopPending?:boolean}){
+  return a.stopPending?"已请求停止":attemptNames.get(a.state)??"待核实";
+}
 export const acceptanceNames = {pending:"待检查",failed:"未通过",verified:"已核验",gap:"存在已接受缺口"};
 const validText = (v:unknown, limit:number): v is string =>
   typeof v==="string" && v.length<=limit && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(v);
@@ -61,6 +69,7 @@ function roleUsageOK(v:unknown){
 function taskOK(row:unknown):row is BoardTask {
   return record(row) && idOK(row.id) && validText(row.title,8192) && !!row.title.trim() &&
     typeof row.state==="string" && Object.hasOwn(taskNames,row.state) && timestamp(row.updated) &&
+    (row.integration===undefined||(typeof row.integration==="string"&&Object.hasOwn(integrationNames,row.integration)))&&
     (row.ready===undefined||typeof row.ready==="boolean")&&
     (row.usage===undefined||usageOK(row.usage))&&
     (row.roleUsage===undefined||(Array.isArray(row.roleUsage)&&row.roleUsage.length<=3&&row.roleUsage.every(roleUsageOK)))&&
@@ -70,7 +79,7 @@ function taskOK(row:unknown):row is BoardTask {
     [row.scope,row.evidence].every(list=>list===undefined||textList(list)) &&
     (row.acceptance===undefined||(typeof row.acceptance==="string"&&Object.hasOwn(acceptanceNames,row.acceptance))) &&
     (row.attempts===undefined||(Array.isArray(row.attempts)&&row.attempts.every(a=>
-      record(a)&&idOK(a.id)&&validText(a.state,64)&&(a.updated===undefined||timestamp(a.updated)))&&uniqueIds(row.attempts)));
+      record(a)&&idOK(a.id)&&validText(a.state,64)&&(a.stopPending===undefined||typeof a.stopPending==="boolean")&&(a.updated===undefined||timestamp(a.updated)))&&uniqueIds(row.attempts)));
 }
 export function parseSnapshot(value:unknown):BoardSnapshot {
   if(!record(value)||!validStore(value.storeId)||(value.ledgerId!==null&&!validStore(value.ledgerId))||
@@ -83,6 +92,8 @@ export function parseSnapshot(value:unknown):BoardSnapshot {
 // not an acceptance verdict, and a stale completion must not trigger delivery.
 export function verdict(task:BoardTask) {
   if(task.acceptance==="failed")return "failed";
+  if(task.integration==="gap"&&task.acceptance!=="gap")return "pending";
+  if(task.integration&&task.integration!=="verified"&&task.integration!=="gap")return "pending";
   if(task.state!=="completed" || !task.artifact || !task.artifact.trim())return "pending";
   return task.acceptance ?? "pending";
 }

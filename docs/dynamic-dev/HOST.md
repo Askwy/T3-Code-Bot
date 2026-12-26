@@ -46,12 +46,60 @@
 ```
 
 1. 用 `bot host plan 需求号 --home 库 --root 项目 --policy 授权文件` 查看分工、依赖和预算。它不预留调用。多个任务要写同一文件时，改为唯一负责人或串行处理。确认并发上限允许同时运行。
-2. 仅当可信适配器确实能约束独立工作树和文件范围时，在原有 `destination` 中加 `worktree`，包含 `isolated: true`、`enforced: true`、相同的 `base`、`read: "project"` 和该步规范化、已排序的 `writes`。这些是宿主的实测条件，不能由角色或提示词自报。原生 Worktree 单独提供检出目录，不能证明逐文件隔离。没有实施手段时停在计划。对每一步用原 `host.dispatch` 和 `role: "implement"`。仅首次动作带有 `isolation: "worktree"`。沿用下方绑定、观察和取消流程。
-3. 首次确认运行时，在受信的 `host.bind` 或 `host.observe` 宿主回执中包含 `worktreePath`，同时核对任务、子线程和基线。工作树必须已经登记，HEAD 仍在起始提交。没有检出信息时允许记录任务号用于停止，但不能直接用终态补认。成功终态再带同一路径和 `headCommit` 完整号。主控核对实际子任务身份、检出目录与已固化的工作树指纹，再在授权文件的顶层 `results` 数组中逐项提供 `step, dispatchId, taskId, workerId, base, worktree, commit`。工作区须为同仓库已登记的独立绝对路径，提交须是完整编号。提交 `host.integrate`，输入 `{}`。它仅生成 Git 预合并对象和文件清单。若 `preview.ready` 为假，查看 `preview.conflicts` 的文件及责任人，保留用户内容和工作区。修正后重新确认一切回执，以新操作号重做预检。
-4. 主控复核 `git diff 基线 预合并树` 和各项提交，确认没有写入者后，按项目约定手工合并并提交。禁止覆盖用户改动。用 `host.accept` 和 `{"previewId":"预合并操作号","tree":"预合并树号"}` 比对主目录实际提交及干净状态。这一步只确认整合。查询 `request.status` 获取新成果版本。
+2. 通过下述受信宿主适配器提交 `host.dispatch`，指定 `role: "implement"`。仅首次动作带有 `isolation: "worktree"`。1.5.2 起，命令行和普通 JSON 只能预览独立工作树派工。旧用法中的 `destination.worktree.enforced` 无法代替实际宿主检查。
+3. 通过可信主控的 `host.bind` 或 `host.observe` 核对任务、子线程和基线。用同环境的 `t3_thread_read` 结果作为 `child` 提供检出目录。首次确认工作树时 HEAD 必须仍在起始提交。缺少检出信息时可暂存任务号用于核查与停止，不能直接用终态补认。成功终态的提交由本机 Git 从同一工作树读回。主控核对实际子任务身份、检出目录与已固化的工作树指纹，再在授权文件的顶层 `results` 数组中逐项提供 `step, dispatchId, taskId, workerId, base, worktree, commit`。工作区须为同仓库已登记的独立绝对路径，提交须是完整编号。提交 `host.integrate`，输入 `{}`。它仅生成 Git 预合并对象和文件清单。若 `preview.ready` 为假，查看 `preview.conflicts` 的文件及责任人，保留用户内容和工作区。修正后重新确认一切回执，以新操作号重做预检。
+4. 主控复核 `git diff 基线 预合并树` 和各项提交，确认没有写入者后，选择[单次授权自动整合](#merge)或在预览分支手工合并并提交。手动路径需要以下步骤。禁止覆盖用户改动。用 `host.accept` 和 `{"previewId":"预合并操作号","tree":"预合并树号"}` 比对主目录实际提交及干净状态。这一步只确认整合。查询 `request.status` 获取新成果版本。
 5. 每个验收项重新 `attempt.reserve`，运行实际检查后用 `attempt.record` 登记，再用 `evidence.add` 关联新的 `attemptId`、命令、退出码及证据位置。预留、成功结算、登记证据和交付时都会核对整合树。发现验证时版本不符后，该次执行永久失效。恢复文件不能复用这次通过记录。若仍在运行，先核实停止，登记失败或停止回执，再为同一步骤预留下一次验证。高风险仍需独立审查。检查 `delivery.check` 和 `request.finish`。失败或未覆盖的项分别处理。检查范围内的文件变化、未跟踪文件或目录树不一致都会阻止验收。
 
 **停止和保留**。排队项没有执行者才可取消。已预留但未绑定的操作先按原调用号核对，已绑定的运行或待审批项逐项请求停止并等完整终态。已失联的写入者须人工核对。可用 `bot host recover` 找到原派工号、执行者、基线、范围、观察时间和最后一次整合记录。工具不会推送、清理或删除工作树。先核实写入者已停止、成果已保存且与实际整合一致，再由主控处理原工作区。取消后也要保留未合并成果。
+
+### 1.5.2 · 接入宿主工具
+
+命令行继续读取任务库和受信主控提供的操作。需要调用真实 T3 时，由能访问同环境工具的主控使用 [host-driver.mjs](../../src/host-driver.mjs)。工具名取自本机 T3 会话，主控把函数接到对应的工具，不执行来自角色或任务文本的命令。
+
+- 以 `executeWithHost(db, ctx, policy, envelope, tools)` 提交一次操作。主控先按 T3 约定核对可用模型，在 `snapshot` 和 `destination` 传递真实授权的模型、项目、线程和工作区元数据。原生工具包括 `t3_worktree_status`、`t3_worktree_list`、`delegate_task`、`t3_thread_read`、`task_status`、`task_cancel`。只传入这次需要的可信函数。
+- 独立工作树写入还需集成方实现 `tools.verifyWorktreeScope`。这是宿主侧的文件范围检查回调。它收到需求、主控、项目、根目录、基线、步骤、模型和读写范围。只有当执行环境能强制落实该范围时，才可返回 `{ isolated: true, enforced: true, read: "project", base, writes }`，其中写入清单经过规范化。不能用常量或角色承诺代替实际约束。T3 提供独立检出和监督模式本身无法证明这一点。未接入、项目根不匹配或无法核实时，返回 `next: "plan"`，不预留调用次数。
+- 主控从首次回执绑定唯一任务号、子线程及运行回合。经驱动发出的共享任务与独立工作树任务都需要核对对应的子线程终态。驱动只读取一份最小的线程元数据，不存储对话、原始审批内容或模型输出。失联时从 `bot host recover` 回读原操作。只有找回属于原调用的真实回执，才能以原 `clientRequestId` 和新的 `host.bind` 操作号补绑。不得因超时再次派工。
+- 通过 `observeWithHost(db, ctx, policy, {message, receipt}, tools)` 核对迟到的首次回执或后续观察。收到真实完成通知后，也可提供 `{message, completionTaskId}`，其中 `message.op` 是 `host.observe`，`completionTaskId` 必须与已绑定任务相同。驱动只查询一次 `task_status`，再交叉核对最新回合。不要对仍在运行的任务轮询。重复完成通知不会重新触发任务。
+- CLI 录入工作树回执时，信封顶层的 `child` 包含同源的 `thread` 和 `recentRuns`。只传必要元数据。工作树路径由线程提供，实际提交来自本机 Git。核对失败或取消终态时也要匹配原工作树。未核实初始检出、出现回合冲突、终态还有后台或待审批工作时，保留现场。停止使用原任务的 `task_cancel`，取消请求本身不足以证明执行者已停。
+
+<a id="merge"></a>
+
+### 1.5.2 · 单次授权自动整合
+
+要求主目录是已检出的本地分支，之前的 `host.integrate` 返回 `preview.ready=true`，并且 `target.ref` 与当前分支一致。核对所有工作树提交、变动文件和差异，确认写入进程、后台作业、编辑器自动修改均已停止。请将以下 **merge** 对象单独添加到工程外的授权文件。使用本次实际的完整标识，数字是预览返回的任务修订号。
+
+```json
+{
+  "merge": {
+    "approved": true, "stopped": true,
+    "operationId": "integrate-once", "previewId": "preview-42", "revision": 14,
+    "branch": "refs/heads/feature", "base": "<基线提交>", "tree": "<预合并树>"
+  }
+}
+```
+
+保留已核对的 `parallel` 和 `results`。按前面的 `bot host - --home ... --root ... --policy ...` 提交一份信封。以下示意里的需求号、操作号、预览号和目录树须与现场一致。
+
+```json
+{
+  "message": {
+    "v": 1, "op": "host.merge", "requestId": "<需求号>",
+    "operationId": "integrate-once", "expectedRevision": 14,
+    "input": { "previewId": "preview-42", "tree": "<预合并树>" }
+  }
+}
+```
+
+程序化接入时使用 `await mergeWithHost(db, ctx, policy, envelope)`。底层同步入口 `runHost` 对此操作仅登记意图。手动和自动路径均要求带有目标分支身份的预览。主控先核对工作树、当前分支、预览、范围及总容量，把预览内容制成一个以原基线为父提交的本地提交，不带入执行者的中间历史。记录一次授权后，再以 Git 引用锁复核现场并检出。不会推送、清理任何子工作区或执行用户项目钩子。成功时返回 `next: "retest"`，已自动完成 `host.accept`，仍需对新版本逐项重新测试。重复递交同一操作只回读原记录。
+
+<a id="reconcile"></a>
+
+### 中断后核对原整合
+
+1. 用 `bot host recover` 查看 `pendingMerge` 的操作号、预览、目标分支、基线和预期提交。先核实写入已停，再用 `git status`、`git symbolic-ref HEAD`、`git rev-parse HEAD` 和 `git diff` 核对。不要重发、重置、覆盖、清锁或移除未合并工作区。
+2. 若目标提交已完整落地且检出干净，以最新修订和新操作号提交 `host.accept`，在输入中带原 `mergeId`、`previewId` 和 `tree`。若停写后仍是干净的原基线，提交 `host.abortMerge` 和 `{mergeId, stopped: true, checked: "核实依据"}`。此操作仅核销意图，后续整合需要新的预览和批准。
+3. 原主控永久不可用时，在核实其退出、全部写入停止并取得用户确认后，以 `request.takeover` 提交 `{mergeId, stopped: true, confirmedByUser: true, checked: "核实依据"}`。接管后仍只允许核对原操作，须用当前主控身份及原项目、环境对账。部分写入、分支改变或用户内容未处理时，保留现场等待人工核对。
 
 ### 1.5.0 · 查看用量和预算
 

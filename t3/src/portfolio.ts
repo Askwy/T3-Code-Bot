@@ -16,11 +16,13 @@ function classify(task:BoardTask):Group {
   if(state==="registered")return "已登记";
   if(state==="waiting" && task.decisionId)return "等待我处理";
   const outcome=verdict(task);
+  if(task.integration==="conflict"||task.integration==="changed")return "被阻塞";
+  if(task.integration==="pending")return "待核实";
   if(task.blocker?.trim() || outcome==="failed")return "被阻塞";
   if(state==="completed")return outcome==="verified"||outcome==="gap"?"已交付":"待核实";
   if(state==="waiting" || attempts?.some(a=>a.state==="unknown"))return "待核实";
   // Only the bound task service can check the current artifact and its evidence.
-  if(state==="active" && task.ready===true && task.artifact?.trim() &&
+  if(state==="active" && (!task.integration||task.integration==="verified") && task.ready===true && task.artifact?.trim() &&
     !attempts?.some(a=>a.state==="running" || a.state==="reserved"))return "可验收";
   if(attempts?.at(-1)?.state==="failed")return "待核实";
   return state==="queued"?"排队中":"进行中";

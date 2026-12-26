@@ -89,6 +89,7 @@ export function normalizeReceipt(attempt, receipt) {
     }
     return record(a, r, 'running', 'wait', 'unverified', '宿主仍有未结工作或正在等待，请保留执行记录并等待宿主通知。')
   }
+  if (!r.childRunId) return verify('缺少可核实的实际回合编号，不能结算。')
   if (r.hasPendingChildRuns !== false || r.hasPendingQuestion !== false || r.pendingApproval !== null ||
       r.waitTimedOut !== false || r.workState !== 'result_available') {
     return verify('尚未确认全部工作结束，请核实完整回执。')

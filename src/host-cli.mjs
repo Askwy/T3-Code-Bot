@@ -3,7 +3,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { identity, workspaceContext } from './task-cli.mjs'
 import { openTaskHome, fail, identifier } from './task-store.mjs'
 import { contains } from './workspace.mjs'
-import { runHost, validateHostMessage, recoverHost, previewParallel } from './host.mjs'
+import { runHost, mergeWithHost, validateHostMessage, recoverHost, previewParallel } from './host.mjs'
 
 const help = `bot host · T3 主控接口
 
@@ -15,6 +15,7 @@ const help = `bot host · T3 主控接口
 支持 --root 工程。普通终端联测另需 --actor 会话名，T3 使用实际主控身份。
 仅 host.dispatch 可显式添加 --prefs 目录，读取本地角色偏好。实际选型仍须获得本次授权。
 授权文件由主控保管，放在目标工程外。仅首次提交可能返回 action。
+host.merge 仅按外部授权自动整合已预览的本地成果，仍需重新验收。
 由 T3 主控执行相应工具并提交回执。仅收到操作说明不代表宿主已执行。`
 
 function options(args) {
@@ -42,7 +43,7 @@ function options(args) {
   return { cmd, requestId, ...values }
 }
 
-function processInput(args, read) {
+async function processInput(args, read) {
   const envelope = args.cmd === '-' ? read('-') : null
   if (envelope) validateHostMessage(envelope.message)
   else if (!['recover', 'plan'].includes(args.cmd)) fail('INVALID_REQUEST', '请输入一份宿主操作。')
@@ -62,6 +63,7 @@ function processInput(args, read) {
     }
     if (args.cmd === 'plan') return previewParallel(db, ctx, read(file), message.requestId)
     if (args.prefs) ctx.preferenceHome = args.prefs
+    if (message.op === 'host.merge') return await mergeWithHost(db, ctx, read(file), envelope)
     return runHost(db, ctx, read(file), envelope)
   } finally { db.close() }
 }
@@ -72,7 +74,7 @@ export async function runHostCommand(args, read) {
     if (config.cmd === 'help') return console.log(help)
     const result = config.cmd === 'demo'
       ? (await import('./host-demo.mjs')).demoHost(config.json)
-      : processInput(config, read)
+      : await processInput(config, read)
     console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2))
   } catch (error) {
     const system = error.errno !== undefined || error.syscall || error.code?.startsWith('ERR_')

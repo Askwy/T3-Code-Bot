@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { ArrowLeft, FileText, RefreshCw } from "lucide-react";
-import { acceptanceNames, attemptNames, taskNames, verdict, type BoardTask } from "./boardState";
+import { acceptanceNames, attemptLabel, integrationNames, taskNames, verdict, type BoardTask } from "./boardState";
 import { dailyReport, filterRows, groups, portfolioRows, usageText,
   type PortfolioFilter, type PortfolioProject, type PortfolioRow } from "./portfolio";
 import "./portfolio.css";
@@ -97,6 +97,7 @@ function Card({row,onDraft}:{row:PortfolioRow;onDraft?:Props["onDraft"]|undefine
       <small>本机任务库 · 更新于 {stamp(updated)}</small>
     </div>
     <strong>{t.title}</strong>
+    {t.integration&&<small>{integrationNames[t.integration]}</small>}
     {!!info.length&&<p>{info.join(" · ")}</p>}
     <div className="t3pf-line">
       <small>{acceptanceNames[outcome]} · {usageText(t)}</small>
@@ -108,7 +109,7 @@ function Card({row,onDraft}:{row:PortfolioRow;onDraft?:Props["onDraft"]|undefine
     </div>
     {open&&<div className="t3pf-proof" id={id}>
       {t.source&&<p>任务来源 · {t.source}</p>}
-      {attempt&&<p>最近尝试 · {attemptNames.get(attempt.state)??"待核实"}{attempt.updated&&" · "+stamp(attempt.updated)}</p>}
+      {attempt&&<p>最近尝试 · {attemptLabel(attempt)}{attempt.updated&&" · "+stamp(attempt.updated)}</p>}
       <p>成果版本 · {t.artifact||"待核实"}</p>
       {t.evidence?.length?t.evidence.map((line,i)=><p key={i}>{line}</p>):<p>尚无可查看的依据。</p>}
       {outcome==="pending"&&<small>执行成功或旧版依据均不能证明当前成果通过验收。</small>}

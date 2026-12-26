@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Bell, Check, ChevronRight, ClipboardList, FilePenLine, Plus, RefreshCw, Search, X } from "lucide-react";
+import { ArrowLeft, Bell, Check, ChevronRight, ClipboardList, FilePenLine, GitMerge, Plus, RefreshCw, Search, X } from "lucide-react";
 import type { BotPlace } from "./entry";
 import type { Meter, RoleUsage } from "./boardState";
 import type { Vault } from "./storage";
 import { bindingFor } from "./ArchiveDialog";
-import { acceptanceNames, alertNames, attemptNames, boardKey, draftFields, loadBoard, taskNames,
+import { acceptanceNames, alertNames, attemptLabel, integrationNames, boardKey, draftFields, loadBoard, taskNames,
   verdict, writeBoard, type BoardData, type BoardTask, type NativeAlert, type SavedDraft, type TaskDraft } from "./boardState";
 import { forgetSource, registerDraft, syncBoard, useBoardData } from "./boardBridge";
 import { PortfolioPanel } from "./PortfolioPanel";
@@ -287,15 +287,19 @@ function TaskDetails({task:t,vault}:{task:BoardTask;vault:Vault}){
     <h3>{t.title}</h3>
     <div className="t3board-facts">
       <span>需求<b>{taskNames[t.state]}</b></span>
-      <span>执行<b>{last?attemptNames.get(last.state)??"待核实":"未记录"}</b></span>
+      <span>执行<b>{last?attemptLabel(last):"未记录"}</b></span>
       <span>验收<b data-tone={outcome==="verified"?"done":outcome==="pending"?"plain":"warn"}>{acceptanceNames[outcome]}</b></span>
     </div>
-    {t.ready&&<p>当前成果已通过检查，等待主控验收。</p>}
+    {t.integration&&<div className="t3board-integration" data-state={t.integration}>
+      <GitMerge size={15} aria-hidden/><strong>{integrationNames[t.integration]}</strong>
+      <small>{t.integration==="verified"?"本机任务记录":t.integration==="retest"?
+        "需重新核对整合后的版本":"由主控处理"}</small></div>}
+    {t.ready&&(!t.integration||t.integration==="verified")&&<p>当前成果已通过检查，等待主控验收。</p>}
     {t.roleUsage?.length?<Usage roles={t.roleUsage}/>:null}
     {t.detail&&<p>{t.detail}</p>}
     <dl>{facts.map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value||"未提供"}</dd></div>)}</dl>
     {!!attempts.length&&<details><summary>执行尝试 · {attempts.length}</summary>
-      {attempts.map((a,i)=><p key={a.id}>第 {i+1} 次 · {attemptNames.get(a.state)??"待核实"}{a.updated&&" · "+stamp(a.updated)}</p>)}
+      {attempts.map((a,i)=><p key={a.id}>第 {i+1} 次 · {attemptLabel(a)}{a.updated&&" · "+stamp(a.updated)}</p>)}
     </details>}
     <details open><summary>验收依据 · {t.evidence?.length??0}</summary>
       {t.evidence?.length?t.evidence.map((e,i)=><p key={i}>{e}</p>):<p>尚无可查看的依据。</p>}

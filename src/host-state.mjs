@@ -21,3 +21,15 @@ export function pendingSwitch(db, requestId, scope = {}) {
     .get(...(byThread ? [requestId, environmentId, threadId] : [requestId]))
   return row ? { requestId: row.request, planId: row.operation_id } : null
 }
+
+// A committed intent survives a process or Git failure. It never gives a
+// subsequent caller permission to repeat the write.
+export function pendingMerge(db, requestId) {
+  const row = db.prepare(`SELECT m.operation_id,m.receipt,m.revision FROM bot_operations m
+    WHERE m.request=? AND m.operation='host.merge' AND NOT EXISTS (
+      SELECT 1 FROM bot_operations a WHERE a.request=m.request
+      AND a.operation IN ('host.accept','host.abortMerge')
+      AND json_extract(a.receipt,'$.mergeId')=m.operation_id)
+    ORDER BY m.rowid DESC LIMIT 1`).get(requestId)
+  return row ? { mergeId: row.operation_id, revision: row.revision, ...JSON.parse(row.receipt).merge } : null
+}

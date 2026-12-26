@@ -66,3 +66,16 @@ test("用量只显示实报，费用和 Token 缺失时保留未知",()=>{
   assert.equal(usageText(task("t",{usage})),"调用 3 次 · 待核实 1 次 · Token 未提供 · 费用未知");
   assert.equal(usageText(task("t",{usage:{...usage,unknown:0,tokens:0,costUsd:0}})),"调用 3 次 · 0 Token · US$0");
 });
+
+test("1.5.2 · 待核实和冲突优先于旧验收结果",()=>{
+  const items=portfolioRows([project("x",[
+    task("已合入",{integration:"retest",ready:true,artifact:"a"}),
+    task("失去关联",{integration:"changed",ready:true,artifact:"b"}),
+    task("待核实",{integration:"pending",state:"completed",acceptance:"verified",artifact:"c"}),
+    task("完成复验",{integration:"verified",ready:true,artifact:"d"}),
+  ])]);
+  assert.deepEqual(filterRows(items,"","可验收").map(r=>r.task.title),["完成复验"]);
+  assert.equal(filterRows(items,"","已交付").length,0);
+  assert.equal(filterRows(items,"","待核实")[0]?.task.title,"待核实");
+  assert.equal(filterRows(items,"","被阻塞")[0]?.task.title,"失去关联");
+});
