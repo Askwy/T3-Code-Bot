@@ -31,7 +31,9 @@ const turn=(type:string,text:string,source="fresh",run="run")=>({
 });
 const projection=(status:string)=>({
   thread:{id:"fresh",modelSelection:model},
-  runs:[{ordinal:1,id:"run",providerInstanceId:"studio",threadId:"fresh",userMessageId:"question",modelSelection:model,status}],
+  runs:[{ordinal:1,id:"run",activeAttemptId:"attempt",providerInstanceId:"studio",threadId:"fresh",userMessageId:"question",modelSelection:model,status}],
+  attempts:[{id:"attempt",runId:"run",providerInstanceId:"studio",providerTurnId:"provider-turn"}],
+  providerTurns:[{id:"provider-turn",runAttemptId:"attempt",model:undefined as string|undefined}],
   visibleTurnItems:[turn("user_message","只选这句"),turn("assistant_message","正确回答"),
     turn("assistant_message","其他会话","other"),turn("assistant_message","其他回合","fresh","other"),
     turn("reasoning","不应显示"),{...turn("assistant_message","其他来源"),visibility:"inherited"}],
@@ -122,7 +124,8 @@ it("自动群聊等候本机档案返回期间失去会议写入权，不能再�
   expect(values.size).toBe(0);
 });
 
-it.each(["追加输入","仅消息列表追加","替换原文","提供方模型变化","模型参数变化","过程说明","部分回答","异步通知"])(
+it.each(["追加输入","仅消息列表追加","替换原文","提供方模型变化","模型参数变化","服务商改派","多次执行中改派",
+  "执行模式变化","过程说明","部分回答","异步通知"])(
   "原生对话出现%s时不向会议转交结果",async change=>{
     const data=projection("completed");
     const first=data.visibleTurnItems[0]!.item,reply=data.visibleTurnItems[1]!.item;
@@ -131,6 +134,9 @@ it.each(["追加输入","仅消息列表追加","替换原文","提供方模型�
     if(change==="替换原文")first.text="改写后";
     if(change==="提供方模型变化")data.runs[0]!.modelSelection={...model,model:"unapproved"};
     if(change==="模型参数变化")data.runs[0]!.modelSelection=Object.assign({...model},{options:[{id:"quality",value:"high"}]});
+    if(change==="服务商改派")data.providerTurns[0]!.model="different";
+    if(change==="多次执行中改派")data.providerTurns.push({runAttemptId:"attempt",id:"additional",model:"another"});
+    if(change==="执行模式变化")Object.assign(data.attempts[0]!,{startedModes:{runtimeMode:"full-access"}});
     if(change==="过程说明")Object.assign(reply,{phase:"commentary"});
     if(change==="部分回答")Object.assign(reply,{phase:"partial_answer"});
     if(change==="异步通知")Object.assign(reply,{delivery:"async"});
@@ -158,4 +164,15 @@ it("紧凑回执仅从同一回合的原消息还原正文",()=>{
     {id:"response",threadId:"fresh",runId:"run",role:"assistant",text:"原文",streaming:false},
   ]});
   expect(observeDiscussion(scope,data as unknown as Parameters<typeof observeDiscussion>[1],send)?.answer).toBe("原文");
+});
+
+it("只核对当前执行及本轮发言对应的服务商记录，兼容未上报型号的回执",()=>{
+  const data=projection("completed");
+  const observe=()=>observeDiscussion(scope,data as unknown as Parameters<typeof observeDiscussion>[1],send);
+  data.providerTurns.push({id:"unrelated",runAttemptId:"different",model:"other"});
+  expect(observe()?.answer).toBe("正确回答");
+  data.providerTurns[0]!.model="base";
+  expect(observe()?.answer).toBe("正确回答");
+  Object.assign(data.visibleTurnItems[1]!.item,{providerTurnId:"unrelated"});
+  expect(observe).toThrow(/待核实/);
 });

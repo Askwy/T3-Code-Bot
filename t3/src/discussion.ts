@@ -40,6 +40,18 @@ export function observeDiscussion(scope:BotThreadScope,data:OrchestrationV2Threa
   if(!prompt)return null;
   const messages=data.messages.filter(m=>m.threadId===scope.threadId&&m.runId===run.id);
   const original=messages.find(m=>m.id===binding.firstMessageId&&m.role==="user");
+  // A provider may reroute the model without changing either selection.
+  // Consult the native attempt and each reply's own provider turn. Absence
+  // of an optional model report is different from a reported mismatch.
+  const attempt=data.attempts.find(a=>a.id===run.activeAttemptId);
+  const replyTurns=new Set(items.flatMap(({item})=>
+    item.type==="assistant_message"&&item.providerTurnId?[item.providerTurnId]:[]));
+  if(attempt?.providerTurnId)replyTurns.add(attempt.providerTurnId);
+  if(attempt&&(attempt.runId!==run.id||attempt.providerInstanceId!==binding.instanceId||
+     attempt.startedModes&&attempt.startedModes.runtimeMode!=="approval-required"))throw unresolved();
+  if(data.providerTurns.some(t=>
+    ((run.activeAttemptId!=null&&t.runAttemptId===run.activeAttemptId)||replyTurns.has(t.id))&&
+    t.model!==undefined&&t.model!==run.modelSelection.model))throw unresolved();
   // A user can steer an already running turn in a separate T3 window. Such
   // a reply is no longer the result of the meeting's approved prompt alone.
   const text=prompt.text||original?.text;
