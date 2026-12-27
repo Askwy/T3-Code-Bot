@@ -82,6 +82,7 @@ function verifySums(dir, names) {
 function verifyCollaboration(from, unpacked) {
   for (const name of ['package.json', 'src/bot.mjs', 't3/Build-Frontend.ps1', 'docs/COLLABORATION.md',
     'docs/dynamic-dev/ROLES.md', 'docs/dynamic-dev/TASKS.md', 'docs/KNOWLEDGE.md', 'src/knowledge.mjs', 'scripts/evaluate-recall.mjs',
+    'docs/PERFORMANCE.md', 'scripts/benchmark-performance.mjs',
     't3/src/core/knowledge.d.mts','t3/src/KnowledgeEditor.tsx','t3/src/Knowledge.browser.test.tsx',
     't3/src/Recall.tsx','t3/src/Recall.browser.test.tsx','t3/src/knowledge.test.ts', ...collaboration, ...meetings]) {
     assert.equal(sha(path.join(unpacked, name)), sha(path.join(from, name)), name)

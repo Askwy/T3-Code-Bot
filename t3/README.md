@@ -17,7 +17,7 @@
 
 准备 Git、PowerShell 7、Node.js 和 pnpm。T3 上游锁定 pnpm 12.26.0。构建时需要能访问 GitHub 与包仓库。建议使用短路径和一个全新目录，给依赖和临时文件预留充足磁盘空间。
 
-本地开发版使用 `bot-1.4.0-t3.zip` 或相同版本的源码。在 `bot` 目录双击 `t3/Build-Panel.cmd`。启动器会复用通过校验的构建，或选择新目录。以完成时显示的实际路径为准。也可以先诊断，再指定新目录。
+下载 [1.4.0 面板构建包](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.4.0/bot-1.4.0-t3.zip)，对照[校验清单](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.4.0/SHA256SUMS.txt)核实后完整解压，或使用同版本源码。在 `bot` 目录双击 `t3/Build-Panel.cmd`。启动器会复用通过校验的构建，或选择新目录。以完成时显示的实际路径为准。也可以先诊断，再指定新目录。
 
 ```powershell
 pwsh -NoProfile -File .\t3\Build-Frontend.ps1 -Diagnose -Reuse

@@ -98,7 +98,7 @@ if ($manifest.name -cne 'bot' -or $manifest.version -isnot [string] -or
     $manifest.version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?\z') { throw 'Invalid bot release version.' }
 
 # Include the local guides linked from the panel, collaboration and rollback instructions.
-$panelDocs = @('docs/ARCHIVE.md', 'docs/KNOWLEDGE.md', 'docs/COLLABORATION.md', 'docs/PANEL-SETUP.md',
+$panelDocs = @('docs/PERFORMANCE.md', 'docs/ARCHIVE.md', 'docs/KNOWLEDGE.md', 'docs/COLLABORATION.md', 'docs/PANEL-SETUP.md',
     'docs/dynamic-dev/DOCTOR.md', 'docs/dynamic-dev/GLOSSARY.md', 'docs/dynamic-dev/GUIDE.md',
     'docs/dynamic-dev/HOST.md', 'docs/dynamic-dev/INSTALL.md', 'docs/dynamic-dev/MODELS.md',
     'docs/dynamic-dev/PILOT.md', 'docs/dynamic-dev/ROLES.md', 'docs/dynamic-dev/ROLLBACK.md',
@@ -106,6 +106,7 @@ $panelDocs = @('docs/ARCHIVE.md', 'docs/KNOWLEDGE.md', 'docs/COLLABORATION.md', 
 # Only known directories and specific offline samples are eligible. Do not walk the checkout.
 $fixed = $panelDocs + @('.gitignore', '.gitattributes', 'AGENTS.md', 'bot.cmd', 'GLOSSARY-MAP.md',
     'Install-DynamicDev.ps1', 'package.json', 'README.md', 'scripts/Build-Release.ps1', 'scripts/evaluate-recall.mjs',
+    'scripts/benchmark-performance.mjs',
     'docs/BUILD.md', 'docs/P0.md', 'docs/P2.md', 'docs/P3.md', 'docs/P4.md', 'docs/P5.md', 'docs/SOAK.md', 'docs/V1.md',
     'docs/role-workspace.png', 'docs/role-dock.png', 'docs/role-split.png', 'docs/role-float.png',
     'examples/README.md', 'examples/demo.json', 'examples/structured.json',
@@ -240,7 +241,8 @@ try {
         $bundle = @{}
         foreach ($name in $files.Keys) {
             if ($name -match '^(t3/|src/|examples/)' -or $name -in $panelDocs -or $name -in @(
-                'LICENSE','bot.cmd','package.json','SECURITY.md','KNOWN_ISSUES.md','panel/view.html','scripts/evaluate-recall.mjs'
+                'LICENSE','bot.cmd','package.json','SECURITY.md','KNOWN_ISSUES.md','panel/view.html','scripts/evaluate-recall.mjs',
+                'scripts/benchmark-performance.mjs'
             )) { $bundle[$name] = $files[$name] }
         }
         New-BotArchive (Join-Path $work $panelName) $bundle

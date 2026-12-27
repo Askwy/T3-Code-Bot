@@ -2,7 +2,9 @@
 
 **简体中文** · [English](README.en.md)
 
-> **[1.4.0 本地开发版 · 项目知识](docs/KNOWLEDGE.md)**　选中一句讨论结论，决定只用一次、保留在当前项目，或明确授权给另一位角色。发送前能核对来源和生效规则，更正后可以追溯旧决定。此版本尚未发布。[更新记录](CHANGELOG.md) · [安装与回退](docs/PANEL-SETUP.md)
+> **[1.4.0 · 项目知识与性能优化](https://github.com/Askwy/T3-Code-Bot/releases/tag/v1.4.0)**　给项目结论标明来源和适用范围，在发送前核对并纠正。长对话输入、记忆预览和批量导入也做了优化。[使用指南](docs/KNOWLEDGE.md) · [更新记录](CHANGELOG.md) · [安装与回退](docs/PANEL-SETUP.md)
+>
+> **长对话输入**　150 轮对话、400 条记忆的隔离浏览器测试中，单次输入到 React 同步提交的中位耗时从 **32.5 ms 降至 3.1 ms**。这是同一版本优化前后的本地处理耗时，不含网络、绘制和模型生成。[测试方法与其他结果](docs/PERFORMANCE.md)
 
 在 T3 Code 里，给同一个项目开几条各有分工的对话。你可以在左边问设计师小岚「双语字幕怎样排版更清晰？」，同时在右边问前端开发阿泽「拖动字号滑块时，怎么实时预览？」两边各自保留历史，主对话可以继续讨论整个播放器的进度。
 
@@ -20,7 +22,7 @@
 以下步骤适用于 Windows。已有 T3 Code 桌面版的用户只需构建自定义前端，无需安装 `bot` 命令行或迁移任务库。
 
 1. 准备 Git、PowerShell 7、Node.js 和 pnpm。首次构建需要联网下载 T3 Code 源码和依赖。建议使用 Node.js 26.14.0 和 pnpm 12.26.0。构建器会根据桌面版本[选择固定的上游提交](docs/PANEL-SETUP.md)。
-2. 使用本机的 1.4.0 源码，或对照配套的 `SHA256SUMS.txt` 核实 `bot-1.4.0-t3.zip` 后完整解压。
+2. 下载 [1.4.0 角色面板构建包](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.4.0/bot-1.4.0-t3.zip)，对照 [SHA256SUMS.txt](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.4.0/SHA256SUMS.txt) 核实后完整解压。已有同版本的源码也可以直接使用。
 3. 双击解压后的 `bot\t3\Build-Panel.cmd`，或运行本机源码里的 `t3\Build-Panel.cmd`。等待检查和构建完成，记下输出的 `dist` 路径。
 4. 在 T3 Code 桌面版按 **Alt → View → Use Custom Frontend…**，选择脚本实际输出的 `dist` 目录。确认来源可信后再允许加载。自定义前端在桌面应用的权限下运行。
 5. 打开一个已绑定项目的主对话，点击标题栏的 **Bot**。如果没有看到入口，确认选中的目录里有 `index.html`，并回到普通项目对话。临时草稿和弹出窗口不显示入口。
@@ -91,7 +93,7 @@ pwsh -NoProfile -File .\t3\Build-Frontend.ps1 -BuildDirectory "$HOME\T3-Code-Bot
 
 ## 离线试用命令行
 
-准备 **Node.js 24.2 或更高版本**。核实配套的 `bot-1.4.0.zip` 并进入解压后的 `bot` 目录，或直接进入仓库根目录。以下示例使用虚构数据，无需 `npm install`、T3 账号或模型密钥。
+准备 **Node.js 24.2 或更高版本**。核实配套的[完整源码包](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.4.0/bot-1.4.0.zip)并进入解压后的 `bot` 目录，或直接进入仓库根目录。以下示例使用虚构数据，无需 `npm install`、T3 账号或模型密钥。
 
 ```powershell
 node src/bot.mjs --version
@@ -121,7 +123,7 @@ node src/bot.mjs use review kite/glide-1 --from demo
 | 在独立目录记录第一项任务，查看进度和验收依据 | [任务记录](docs/dynamic-dev/TASKS.md) · [任务面板](docs/dynamic-dev/PILOT.md) |
 | 安装本机命令、迁移旧版 `dynamic-dev` 数据 | [安装步骤](docs/dynamic-dev/INSTALL.md) · [回退手册](docs/dynamic-dev/ROLLBACK.md) |
 
-需要独立的 Windows 实时任务窗口时，可使用配套的 `bot-1.4.0-win-x64.zip`。它包含已编译的任务面板，运行窗口需要 .NET Framework 和 WebView2 Runtime。请用同一份任务库协调同一个项目的写入。
+需要独立的 Windows 实时任务窗口时，可使用配套的 [Windows x64 便携包](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.4.0/bot-1.4.0-win-x64.zip)。它包含已编译的任务面板，运行窗口需要 .NET Framework 和 WebView2 Runtime。请用同一份任务库协调同一个项目的写入。
 
 ## 开发与测试
 
