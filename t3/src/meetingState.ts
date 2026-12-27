@@ -203,13 +203,11 @@ export function createFloor(initial: MeetingSnapshot, dispatch: Dispatch,
           turn.answer=answer.trim();
           turn.state=turn.answer ? "answered" : "unknown";
         } catch(e) { turn.state=outcome(e); }
-        // A lost receipt may still be consuming a concurrency slot. Do not
-        // assign any new work or silently recycle it as a successful stop.
-        if (turn.state==="unknown") {
-          view.closed=true;
-          for (const pending of view.turns) if(pending.state==="queued")pending.state="cancelled";
-        }
-        announce();
+        // Cancel siblings that may still be waiting for archive verification,
+        // and stop the queue even when a native turn was stopped outside Bot.
+        // Each worker still records its own actual receipt.
+        if (turn.state==="unknown" || turn.state==="stopped") close();
+        else announce();
       }
     }
     try { await Promise.all(Array.from({length:Math.min(batch.length,view.plan.parallel)},worker)); }

@@ -159,6 +159,10 @@ $fixed += @('t3/README.md','t3/prepare.mjs','t3/Build-Frontend.ps1','t3/Build-Pa
     't3/src/Workspace.tsx','t3/src/Bot.browser.test.tsx','t3/src/Rooms.browser.test.tsx')
 # The direct question UI and group meetings share the same source modules.
 $fixed += @('t3/src/Meeting.tsx','t3/src/meeting.css','t3/src/meetingState.ts','t3/src/meeting.test.ts',
+    't3/src/autoMeeting.ts', 't3/src/autoMeeting.test.ts', 't3/src/MeetingSetup.tsx', 't3/src/MeetingRoom.tsx',
+    't3/src/MeetingRecords.tsx', 't3/src/meetingJournal.ts', 't3/src/meetingJournal.test.ts', 't3/src/AutoMeeting.browser.test.tsx',
+    't3/src/RoundTable.tsx', 't3/src/roundTable.css', 't3/src/MeetingCompare.tsx', 't3/src/MeetingCompare.browser.test.tsx',
+    't3/src/meetingCompare.css', 't3/src/meetingDusk.svg',
     't3/src/Meeting.browser.test.tsx','t3/src/discussion.ts','t3/src/discussion.test.ts')
 foreach ($folder in $patterns.Keys) {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $sourceRoot $folder) -Force -File) {

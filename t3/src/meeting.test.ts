@@ -147,6 +147,31 @@ test("C05 首条丢回执不继续占用新额度，预留失败不调用模型"
   }
 });
 
+test.each(["UNKNOWN","STOPPED"])("独立评审收到 %s 后撤销等待核验的同批发言，取消后续成员和管家",async code=>{
+  const plan=planMeeting(group());
+  const first=deferred(),verification=deferred();
+  const waiting:MeetingDispatch[]=[],submitted:string[]=[];
+  const floor=createFloor(plan,async request=>{
+    waiting.push(request);
+    if(request.roleId!=="lan")await verification.promise;
+    if(request.signal.aborted)throw coded("NOT_SENT");
+    submitted.push(request.roleId);
+    return request.roleId==="lan"?first.promise:"不应提交";
+  },noop,noop);
+  const outcome=floor.send(next(plan));
+  expect(waiting.map(r=>r.roleId)).toEqual(["lan","ze"]);
+  first.fail(coded(code));
+  await expect.poll(()=>waiting[1]?.signal.aborted).toBe(true);
+  verification.release("已核对");
+  await outcome;
+  const result=floor.snapshot();
+  expect(submitted).toEqual(["lan"]);
+  expect(waiting).toHaveLength(2);
+  expect(result.turns.map(t=>t.state)).toEqual([code==="STOPPED"?"stopped":"unknown","skipped","cancelled","cancelled"]);
+  expect(meetingReceipt(result)).toMatchObject({used:2,confirmed:0,check:code==="STOPPED"?0:1});
+  expect(queuedPhase(result)).toEqual([]);
+});
+
 test("会议参数不能越过成员、模式、并发、轮数与预算上限",()=>{
   for(const changes of [
     {mode:"direct" as const}, {rounds:2}, {rounds:0}, {parallel:4}, {parallel:0},

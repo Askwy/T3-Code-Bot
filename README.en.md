@@ -2,9 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-> **[1.4.0 · Project knowledge and performance](https://github.com/Askwy/T3-Code-Bot/releases/tag/v1.4.0)** · Check where a decision came from, who can use it and which version applies before sending. This release also speeds up typing in long chats, memory previews and bulk imports. [Knowledge guide](docs/KNOWLEDGE.md) · [Changelog](CHANGELOG.md) · [Setup and rollback](docs/PANEL-SETUP.md)
->
-> **Typing in long chats** · With 150 turns and 400 notes, median time from text input to a synchronous React commit fell from **32.5 ms to 3.1 ms**. This controlled browser test compared two builds of 1.4.0 on the same machine. It excludes paint, network and model time. [Measurements and methodology](docs/PERFORMANCE.md)
+> **[1.4.1 · Meeting room and automatic discussion](docs/COLLABORATION.md#meeting)** · Set round and call limits for an automatic discussion or approve each step yourself. Switch between the roundtable, group chat and a comparison of two replies. [Changelog](CHANGELOG.md) · [Setup and rollback](docs/PANEL-SETUP.md)
 
 Work with several AI roles in one T3 Code project. Ask a designer how to lay out bilingual subtitles in one pane and a developer how to preview font changes in the other. Each role keeps its own conversation history, leaving the main thread free for decisions about the player as a whole.
 
@@ -22,7 +20,7 @@ You can use either part of the project on its own.
 These steps cover **Windows with T3 Code Desktop**. You can build and load the panel without installing the CLI or migrating a task database. The panel uses Chinese labels, so this guide includes the labels you’ll see on screen.
 
 1. Install Git, PowerShell 7, Node.js, and pnpm. The first build downloads T3 Code and its dependencies. For a matching toolchain, use Node.js 26.14.0 and pnpm 12.26.0, and review [how the build selects a pinned T3 Code revision](docs/PANEL-SETUP.md).
-2. Download the [1.4.0 role panel build kit](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.4.0/bot-1.4.0-t3.zip), verify it against [SHA256SUMS.txt](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.4.0/SHA256SUMS.txt) and extract it in full. You can also build from the matching source tree.
+2. Use the 1.4.1 source tree, or verify `bot-1.4.1-t3.zip` against the accompanying `SHA256SUMS.txt` and extract it in full.
 3. Double-click `bot\t3\Build-Panel.cmd` in the extracted folder, or `t3\Build-Panel.cmd` in your local source tree. Wait for the checks and build to finish. The script prints the path to the new `dist` folder.
 4. In T3 Code Desktop, press **Alt** and choose **View → Use Custom Frontend…**. Select the `dist` folder printed by the build script. Only load a build you trust. A custom frontend runs with the desktop app’s permissions.
 5. Open a regular project conversation and click **Bot** in the title bar. If the button is missing, check that the folder you selected contains `index.html`. The button is hidden in scratch chats and pop-out windows.
@@ -62,11 +60,17 @@ To connect, use the matching local CLI and run `bot board serve --binding ... --
 
 - Aze can use the current value and its source in this project. Xiaolan’s private notes, replaced versions and history stay with Xiaolan. Sharing a preference with the same role across projects requires a separate confirmation.
 - Click **核对来源与范围** to see why each note matched and how many entries were skipped. Choose between conflicting rules for one turn. A project note takes precedence over a shared one with the same key. Before removing the project note, review the fallback and choose whether to keep it hidden.
-- Permanent erasure clears that note, its replacement history and matching managed backups. T3 messages, independent exports and copies already received by others remain. Review [archive migration and recovery](docs/ARCHIVE.md) before upgrading.
+- Permanent erasure clears that note, its replacement history and matching managed backups. T3 messages, independent exports and copies already received by others remain. Version 1.4.1 retains the 1.4.0 [project knowledge](docs/KNOWLEDGE.md) and archive format. Review [archive migration and recovery](docs/ARCHIVE.md) before upgrading.
 
 ### Discuss a decision with several roles
 
-For a single question, use **会议室 → 定向问答**. For a group, choose independent reviews or a roundtable. Check participants, shared excerpts, rounds, and the call limit. Confirm each step in supervised mode only if you accept its permissions. A coordinator summary uses one extra call to list points of agreement, objections, missing evidence, members who haven’t replied, and decisions for you. You can edit the conclusion into a task proposal. See the [meeting and stop instructions in Chinese](docs/COLLABORATION.md#meeting).
+Open **Bot → 会议室** (Meeting room). Enter a question such as “When should the player save a new subtitle size?” and select the participants.
+
+- **自动群聊** (Automatic group chat) offers two approaches. In **自由讨论** the coordinator opens the meeting and the panel uses responsibilities and points of disagreement to choose the next speaker. In **结构化讨论** members answer independently in the first round and can respond to each other in later rounds. Click **核对发言** to check provider instances, models, shared material, rounds and call limits. Accept supervised mode and click **开始自动群聊** to authorize this meeting only. Public replies and your comments can reach all listed models, even across provider instances. Addressing a comment to one member still shares it with the group.
+- **Manual control** remains available through **定向问答** (Direct question), **独立评审** (Independent reviews) and **轮流讨论** (Ordered turns). Confirm each step and choose the excerpts for the next speaker or coordinator.
+- **对照** (Compare) lets you choose two public replies, read the originals and edit excerpts. Selecting a proposal records it in the minutes. To follow up, review the text and click **转为任务草案** (Create task draft). Registration requires separate confirmation.
+
+Each model turn creates a separate supervised T3 thread. T3 cannot enforce read-only access here. The opening and summary each use one call. Failed attempts can also count. Pausing delays future turns. Stopping cannot recall material already sent. Meeting records stay in the current window by default. If you opt in, the client stores the latest 12 saved meetings in plain text. Deleting a record leaves the native T3 threads intact. See the [meeting guide in Chinese](docs/COLLABORATION.md#meeting).
 
 <details>
 <summary>Explore the other three layouts</summary>
@@ -93,7 +97,7 @@ For a single question, use **会议室 → 定向问答**. For a group, choose i
 
 ## Try the CLI offline
 
-Use **Node.js 24.2 or later**. Extract the [source archive](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.4.0/bot-1.4.0.zip) and enter the extracted `bot` folder, or run these commands from the repository root. The demos use fictional data and require no dependency installation, T3 account, or API key.
+Use **Node.js 24.2 or later**. Extract `bot-1.4.1.zip` and enter the extracted `bot` folder, or run these commands from the repository root. The demos use fictional data and require no dependency installation, T3 account, or API key.
 
 ```powershell
 node src/bot.mjs --version
@@ -131,7 +135,7 @@ The following guides are in Chinese.
 | Record a task in a separate data directory and inspect its progress and acceptance evidence | [Task records](docs/dynamic-dev/TASKS.md) · [Task dashboard](docs/dynamic-dev/PILOT.md) |
 | Install local commands or migrate an existing `dynamic-dev` database | [Installation](docs/dynamic-dev/INSTALL.md) · [Rollback](docs/dynamic-dev/ROLLBACK.md) |
 
-For a standalone live task dashboard, use the [Windows x64 portable package](https://github.com/Askwy/T3-Code-Bot/releases/download/v1.4.0/bot-1.4.0-win-x64.zip). It includes the compiled dashboard, which requires .NET Framework and WebView2 Runtime. Use one task database to coordinate writes to a given project.
+For a standalone live task dashboard, use the matching `bot-1.4.1-win-x64.zip`. It includes the compiled dashboard, which requires .NET Framework and WebView2 Runtime. Use one task database to coordinate writes to a given project.
 
 ## Development and testing
 
