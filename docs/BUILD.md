@@ -1,10 +1,10 @@
 # 从源码构建 bot
 
-1.4.1 的源码包、T3 面板包和 Windows 便携包共用一份 `package.json` 和 CLI。三个包都包含交接、会议室、任务看板的源码和测试，以及[协作指南](COLLABORATION.md)。
+1.5.2 的源码包、T3 面板包和 Windows 便携包共用一份 `package.json` 和 CLI。三个包都包含交接、会议室、任务看板的源码和测试，以及[协作指南](COLLABORATION.md)。
 
 三个包都收录[项目知识指南](KNOWLEDGE.md)、共用授权与召回代码及面板测试。使用完整源码包可运行 `node scripts/evaluate-recall.mjs` 对比固定问答样例。运行 `node scripts/benchmark-performance.mjs` 可测量记忆预览、发送前复核和批量导入，详见[性能实测与复测方法](PERFORMANCE.md)。面板构建复用检查涵盖 `src/knowledge.mjs`。
 
-手动会议与自动群聊共用原生讨论适配代码。打包清单单独列出会议室、圆桌、方案对照、记录模块及对应样式、测试与字幕试排插画。缺少清单文件时打包会停止。1.4.1 继续使用[原先固定的两份 T3 上游提交](PANEL-SETUP.md#核对源码选择)。
+手动会议与自动群聊共用原生讨论适配代码。打包清单单独列出会议室、圆桌、方案对照、记录模块及对应样式、测试与字幕试排插画。缺少清单文件时打包会停止。1.5.2 继续使用[原先固定的两份 T3 上游提交](PANEL-SETUP.md#核对源码选择)。
 
 在解压后包含 `package.json` 的目录中使用 PowerShell 7 和 Node.js 24.2 或更新版本。请从已核对过的源码构建。构建脚本会运行包内的离线示例，Windows 模式还会运行包内的安装脚本。
 

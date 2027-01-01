@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto'
+import { checkMergeIdle } from './merge-git.mjs'
 import { list, text, write } from './store.mjs'
 import { enqueue, status, transition } from './queue.mjs'
 import { identifyInTransaction } from './projects.mjs'
 import { pathKey } from './workspace.mjs'
 import { snapshotArtifact, normalizePaths } from './artifacts.mjs'
-import { pendingSwitch } from './host-state.mjs'
+import { checkIntegration, hasWorktrees, validationTree, invalidAttempt } from './parallel.mjs'
+import { pendingMerge, pendingSwitch } from './host-state.mjs'
 import { attemptsFor, reserveAttempt, recordAttempt } from './attempts.mjs'
 import { openDecision, answerDecision, invalidateDecision, decisionsFor } from './decisions.mjs'
 import { addEvidence, deliveryCheck, evidenceFor } from './evidence.mjs'
@@ -105,7 +108,8 @@ function mustBeSettled(db, row) {
 
 function checkDelivery(db, row, ctx, artifact, flags) {
   const context = assessment(db, row, ctx.userId, artifact, flags)
-  const check = deliveryCheck(db, row, context)
+  const check = checkIntegration(db, row, row.root, artifact, context.attempts, deliveryCheck(db, row, context))
+  if (pendingMerge(db, row.id)) check.blockers.push({ code: 'MERGE_PENDING', message: '自动整合待核实。' })
   if (pendingSwitch(db, row.id)) {
     check.blockers.push({ code: 'SWITCH_PENDING', message: '模型切换尚未核实，暂不能释放写入权。' })
   }
@@ -149,7 +153,7 @@ function inspect(db, ctx, message) {
     progress: info.progress, report: info.report, outcome: info.outcome, waitingFor: info.waitingFor,
     ...(info.state === 'queued' ? { ahead: info.ahead, blockedByOtherProject: info.blockedByOtherProject } : {}),
     attempts, decisions, evidence: evidenceFor(db, row.id), recovery,
-    pendingSwitch: pendingSwitch(db, row.id),
+    pendingSwitch: pendingSwitch(db, row.id), pendingMerge: pendingMerge(db, row.id),
     needsNewDecision: info.needsNewDecision ?? false,
     changedSinceDelivery: info.outcome?.artifact && snapshot.artifact
       ? info.outcome.artifact !== snapshot.artifact : null,
@@ -170,12 +174,21 @@ function apply(db, row, ctx, { op, input }, trustedHost = false) {
     { ...data, revision: row.revision }, delivery)
   const journal = (label, detail) => update('journal', { op, label, detail: detail.slice(0, 700) })
   ensureWritable(row, op)
+  const merge = pendingMerge(db, row.id)
+  if (merge && op !== 'request.takeover') fail('MERGE_PENDING', '原整合尚未核实，不能变更任务或释放写入权。')
   if (op !== 'request.takeover' && pendingSwitch(db, row.id)) {
     fail('SWITCH_PENDING', '模型配置仍待核对，请先读回宿主选型或核实未决操作已停止。')
   }
   switch (op) {
     case 'request.takeover': {
-      fields(input, ['checked', 'stopped', 'confirmedByUser'])
+      fields(input, merge ? ['checked', 'stopped', 'confirmedByUser', 'mergeId'] : ['checked', 'stopped', 'confirmedByUser'])
+      if (merge) {
+        if (input.mergeId !== merge.mergeId || input.stopped !== true || input.confirmedByUser !== true ||
+            ![undefined, 'inactive', 'unknown'].includes(ctx.previousState)) {
+          fail('MERGE_PENDING', '整合移交需用户确认、原主控已停和原整合操作号。接管后只可核实原操作。')
+        }
+        checkMergeIdle(row.root, merge)
+      }
       if (row.owner === ctx.owner) fail('ALREADY_OWNER', '当前会话已持有需求。')
       if (ctx.previousOwner !== row.owner) fail('OWNER_UNVERIFIED', '接管前必须核实原会话及其写入现场。')
       if (![undefined, 'inactive', 'unknown'].includes(ctx.previousState)) {
@@ -240,28 +253,70 @@ function apply(db, row, ctx, { op, input }, trustedHost = false) {
             AND json_extract(receipt,'$.attempt.id')=? LIMIT 1`).get(row.id, input.attemptId)) {
         fail('HOST_RECEIPT_REQUIRED', '受管派工请用 bot host 核实宿主回执，不能直接填写执行结果。')
       }
+      if (reserve && !trustedHost && (input.role === 'implement' || input.channel === 't3') && hasWorktrees(db, row.id)) {
+        fail('HOST_RECEIPT_REQUIRED', '并行批次的实现及 T3 调用需要原主控核对工作树授权。')
+      }
       if (reserve) assertArtifact(row, input.artifact)
+      const validatedTree = reserve ? validationTree(db, row, input.artifact) :
+        input.state === 'succeeded' ? validationTree(db, row,
+          attemptsFor(db, row.id).find(a => a.id === input.attemptId)?.artifact, input.attemptId) : null
+      if (validatedTree && !reserve) {
+        const original = attemptsFor(db, row.id).find(a => a.id === input.attemptId)
+        assertArtifact(row, original.artifact)
+      }
       const { reused, mayDispatch, ...attempt } = reserve
         ? reserveAttempt(db, row, input) : recordAttempt(db, row, input)
       if (!reused) journal(reserve ? '已预留执行' : '已登记执行回执',
         attempt.step + ' · 第 ' + attempt.attempt + ' 次 · ' + attempt.state)
-      return { attempt, reused, mayDispatch }
+      return { attempt, reused, mayDispatch, ...(validatedTree && { validatedTree }) }
     }
     case 'evidence.add': {
+      const validatedTree = input.kind === 'note' ? null :
+        validationTree(db, row, input.artifact, input.attemptId)
       const { artifact } = assertArtifact(row, input.artifact)
       const evidence = addEvidence(db, row, input, assessment(db, row, ctx.userId, artifact))
       journal('已登记验收证据', evidence.criterion + ' · ' + evidence.summary)
-      return { evidence }
+      return { evidence, ...(validatedTree && { validatedTree }) }
     }
     default:
       fail('INVALID_REQUEST', '未知任务操作。')
   }
 }
 
+// A version mismatch is itself an observation. Roll back the rejected operation,
+// then durably invalidate its attempt before reporting the error. The worker must
+// still be settled explicitly; an error never releases the writer lock.
+function verifiedWrite(db, ctx, message, run) {
+  const result = write(db, () => {
+    db.exec('SAVEPOINT verification')
+    try {
+      const value = run()
+      db.exec('RELEASE verification')
+      return value
+    } catch (error) {
+      const attemptId = error.invalidAttemptId
+      if (error.code !== 'INTEGRATION_CHANGED' || !attemptId) throw error
+      db.exec('ROLLBACK TO verification; RELEASE verification')
+      const row = loadRequest(db, ctx, message.requestId)
+      if (row.owner !== ctx.owner || row.state !== 'active' || invalidAttempt(db, row.id, attemptId) ||
+          !db.prepare('SELECT 1 FROM bot_attempts WHERE request=? AND id=?').get(row.id, attemptId)) throw error
+      const op = 'validation.invalidated'
+      transition(db, ctx.project, ctx.owner, row.id, 'journal', {
+        op, revision: row.revision, label: '验证版本已失效', detail: '请核对停止并重新测试 · ' + attemptId })
+      const updated = loadRequest(db, ctx, message.requestId)
+      remember(db, updated, { op, operationId: randomUUID() }, fingerprint([op, attemptId]), { attemptId })
+      error.revision = updated.revision
+      return error
+    }
+  })
+  if (result instanceof Error) throw result
+  return result
+}
+
 // A host action shares the v4 queue transaction and operation keys. Raw host
 // data and executable arguments are deliberately excluded from stored receipts.
 export function hostTransaction(db, ctx, message, hash, handler) {
-  return write(db, () => {
+  return verifiedWrite(db, ctx, message, () => {
     const row = loadRequest(db, ctx, message.requestId)
     if (row.owner !== ctx.owner) fail('NOT_OWNER', '只有当前主控可以处理宿主操作。')
     const prior = receipt(db, row, message, hash)
@@ -271,6 +326,9 @@ export function hostTransaction(db, ctx, message, hash, handler) {
     }
     if (row.state !== 'active') fail('NOT_ACTIVE', '只有已取得写入权的活动需求可处理宿主操作。')
     const view = inspect(db, ctx, { v: 1, op: 'request.status', requestId: row.id })
+    if (view.pendingMerge && !['host.accept', 'host.abortMerge'].includes(message.op)) {
+      fail('MERGE_PENDING', '原整合尚未核实，请核对主分支、提交和工作区后再继续。')
+    }
     const { action = null, ...data } = handler(view, {
       apply: (op, input) => apply(db, row, ctx, { op, input }, true),
       log: (label, detail) => transition(db, ctx.project, ctx.owner, row.id, 'journal',
@@ -323,7 +381,7 @@ export function runTask(db, ctx, message) {
     })
   }
   identifier(ctx.project, '项目')
-  if (mode === 'write') return write(db, () => mutate(db, ctx, message))
+  if (mode === 'write') return verifiedWrite(db, ctx, message, () => mutate(db, ctx, message))
   return readTaskSnapshot(db, ctx, message, value => value)
 }
 

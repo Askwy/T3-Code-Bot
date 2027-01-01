@@ -155,6 +155,25 @@ test('C02 · 仅明确登记写独立待办，同一请求重开后重试只返�
 const tool = { kind: 'tool', command: 'echo PRIVATE-COMMAND', location: 'C:\\PRIVATE-LOCATION',
   summary: '滑块回归测试', exitCode: 0 }
 
+test('W04 · 看板只暴露分工和统计，不推断缺失的费用，活动中的执行不算阻塞', async t => {
+  const { open, start } = await fixture(t)
+  const job = start()
+  const board = await open()
+  const current = () => read(board).tasks.find(row => row.id === job.requestId)
+  const { attempt } = job.send('attempt.reserve', { artifact: job.artifact, step: '样式', attempt: 1,
+    channel: 'native', role: 'implement' })
+  assert.equal(current().roleUsage[0].reserved, 1)
+  assert.equal(current().usage.calls, 0)
+  job.send('attempt.record', { attemptId: attempt.id, state: 'running', workerId: 'PRIVATE-WORKER',
+    taskId: 'PRIVATE-TASK' })
+  assert.equal(current().blocker, undefined)
+  assert.deepEqual(current().usage, { calls: 1, unknown: 0, tokens: null, costUsd: null })
+  job.send('attempt.record', { attemptId: attempt.id, state: 'succeeded' })
+  assert.equal(current().roleUsage[0].missing.costUsd, 1)
+  assert.equal(current().ready, false)
+  assert.doesNotMatch(JSON.stringify(current()), /PRIVATE|workerId|taskId|receipt|controller/i)
+})
+
 test('C04 · 执行成功和验证失败分开显示，变更成果后旧依据失效，完成后也会重新核对', async t => {
   const { a, open, start } = await fixture(t)
   const job = start()
@@ -186,12 +205,14 @@ test('C04 · 执行成功和验证失败分开显示，变更成果后旧依据�
   assert.equal(changed.acceptance, 'pending')
   job.evidence(tool, changed.artifact)
   assert.equal(current().acceptance, 'pending')
+  assert.equal(current().ready, true)
   job.finish(changed.artifact)
   assert.equal(current().state, 'completed')
   assert.equal(current().acceptance, 'verified')
   writeFileSync(file, '第三版')
   const stale = current()
   assert.equal(stale.state, 'completed')
+  assert.equal(stale.ready, false)
   assert.equal(stale.acceptance, 'pending')
   assert.match(stale.blocker, /成果已变化/)
   assert.ok(stale.evidence.every(line => line.includes('旧版本')))

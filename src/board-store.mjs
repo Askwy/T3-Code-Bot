@@ -191,6 +191,9 @@ export async function openBoard({ environmentId, projectId, root, home }) {
           return view
         })
       } catch (error) {
+        // A signed refusal invalidates the session's overview grant. Only a
+        // transport outage may keep a source listed as offline.
+        if (message.op === 'board.read') fail('INVALID_REQUEST', unavailable, { definitelyRejected: true })
         if (error.code === 'INVALID_REQUEST') throw error
         fail('INVALID_REQUEST', unavailable)
       }

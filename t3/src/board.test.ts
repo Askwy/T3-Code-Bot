@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
-import { boardEvents, boardKey, emptyBoard, parseSnapshot, updateBoard, verdict,
+import { attemptLabel, boardEvents, boardKey, emptyBoard, parseSnapshot, updateBoard, verdict,
   type BoardTask, type NativeAlert } from "./boardState";
 
 const place={environmentId:"desk",projectId:"player",root:"D:\\Player"};
@@ -10,6 +10,15 @@ const ledgerId="3".repeat(64);
 const draft={id:"a".repeat(32),title:"字幕调整",detail:"拖动时预览字号",source:"小岚"};
 const task:BoardTask={id:"t1",title:"预览",state:"active",updated:12,
   attempts:[{id:"a1",state:"succeeded",updated:10}]};
+
+test("W04 · 用量缺失保持未知，非法金额及可验收标记无法通过解析",()=>{
+  const usage={calls:1,unknown:1,tokens:null,costUsd:null};
+  const snapshot=(row:unknown)=>parseSnapshot({storeId,ledgerId,updated:12,tasks:[row]});
+  assert.equal(snapshot({...task,usage}).tasks[0]?.usage?.costUsd,null);
+  assert.throws(()=>snapshot({...task,ready:1}));
+  assert.throws(()=>snapshot({...task,usage:{...usage,costUsd:-1}}));
+  assert.throws(()=>snapshot({...task,roleUsage:[{role:"implement"}]}));
+});
 
 test("C02 · 同一草案不能重复登记，丢回执恢复后仍保持原编号与内容",()=>{
   const edit={op:"reserve" as const,draft,expected:null,storeId,ledgerId};
@@ -93,4 +102,20 @@ test("C07 · 同任务的新问题或另一库同编号事件不继承已读",()
   assert.ok(saved.read.includes(event("first")));
   assert.ok(!saved.read.includes(event("second")));
   assert.ok(!saved.read.includes(event("first","2".repeat(64))));
+});
+
+test("1.5.2 · 整合待核实和停止请求不能展示为交付或停止成功",()=>{
+  const pending={...task,state:"completed",artifact:"v2",acceptance:"verified",integration:"pending",
+    attempts:[{id:"a",state:"running",stopPending:true}]} as const;
+  const parse=(row:unknown)=>parseSnapshot({storeId,ledgerId,updated:123,tasks:[row]}).tasks[0]!;
+  assert.equal(verdict(parse(pending)),"pending");
+  assert.equal(attemptLabel(parse(pending).attempts![0]!),"已请求停止");
+  assert.equal(verdict(parse({...pending,integration:"verified",attempts:[]})),"verified");
+  assert.throws(()=>parse({...pending,integration:"merged"}));
+  assert.throws(()=>parse({...pending,attempts:[{id:"a",state:"running",stopPending:1}]}));
+});
+
+test("1.5.2 · 接受缺口与验证通过分别显示",()=>{
+  assert.equal(verdict({...task,state:"completed",artifact:"A",integration:"gap",acceptance:"gap"}),"gap");
+  assert.equal(verdict({...task,state:"completed",artifact:"A",integration:"gap",acceptance:"verified"}),"pending");
 });

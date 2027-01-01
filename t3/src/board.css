@@ -32,7 +32,11 @@
   padding:10px 15px;flex:none;border-bottom:1px solid var(--b-line)
 }
 .t3board-head{justify-content:space-between;background:var(--b-side)}
-.t3board-head nav{flex:1}.t3board-head nav button{font-size:13px}
+.t3board-head nav{flex:1;flex-wrap:wrap;gap:2px}
+.t3board-head nav button{padding-inline:7px}
+.t3board-join{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:8px 14px;border-bottom:1px solid var(--b-line)}
+.t3board-join small{flex:1;min-width:115px}
+.t3board-head nav button{font-size:13px}
 .t3board-head em{font-size:10px;font-weight:650;font-style:normal;background:var(--b-solid);color:white;min-width:17px;border-radius:10px;padding:2px 4px}
 .t3board-project{max-width:37%;color:var(--b-sub);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .t3board-source{gap:5px;padding-block:5px;flex-wrap:wrap;color:var(--b-sub);font-size:11.5px}
@@ -102,9 +106,15 @@
   .t3board-columns[data-focused=false] .t3board-detail{display:none}
   .t3board-list{border:none}.t3board button.t3board-back{display:inline-flex}
   .t3board-project{display:none}
+  .t3board-head{gap:2px}
+  .t3board-head nav button{font-size:12px;padding-inline:4px}
   .t3board-head,.t3board-actions,.t3board-source{padding-inline:9px}
   .t3board-form,.t3board-detail,.t3board-inbox{padding:14px}
   .t3board-actions button,.t3board-actions select,.t3board-head button{padding-inline:6px;font-size:12px}
   .t3board-source small{order:3;width:100%}
 }
 @container board (height < 380px){.t3board-pair{max-height:32%}}
+.t3board-integration{display:flex;align-items:center;flex-wrap:wrap;gap:7px;
+  background:var(--b-side);padding:9px 11px;border-radius:8px;color:var(--b-accent);font-size:12px}
+.t3board-integration small{margin-inline-start:auto}
+.t3board-integration:is([data-state=conflict],[data-state=changed],[data-state=pending]){color:var(--b-ink)}

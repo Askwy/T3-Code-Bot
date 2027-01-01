@@ -26,6 +26,7 @@ export function showStatus(result) {
     if (result.changedSinceDelivery) lines.push('文件在交付后已有变化，原验收结果只对应交付版本。')
   }
   if (result.progress) lines.push('检查点  ' + safeLine(result.progress.next))
+  if (result.pendingMerge) lines.push('自动整合待核实  ' + safeLine(result.pendingMerge.mergeId) + ' · ' + result.pendingMerge.commit)
   if (result.pendingSwitch) lines.push('待核对模型切换  ' + safeLine(result.pendingSwitch.planId))
   if (result.needsNewDecision) lines.push('主控已移交。旧问题失效，需要重新提问。')
   for (const item of result.decisions.filter(d => d.state === 'open')) {

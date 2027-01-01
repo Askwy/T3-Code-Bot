@@ -128,6 +128,12 @@ function hashFile(base, name, stat, buffer, deadline) {
   }
 }
 
+export function checkArtifactBytes(size, total) {
+  if (BigInt(size) > maxFileBytes || BigInt(total) > maxTotalBytes) {
+    throw new ArtifactError('ARTIFACT_TOO_LARGE', '单个成果文件最多 16 MiB，清单合计最多 64 MiB。')
+  }
+}
+
 export function snapshotArtifact(root, paths) {
   const names = normalizePaths(paths)
   const deadline = performance.now() + 5000
@@ -138,9 +144,7 @@ export function snapshotArtifact(root, paths) {
       const stat = inspect(base, name, deadline)
       if (stat) {
         total += stat.size
-        if (stat.size > maxFileBytes || total > maxTotalBytes) {
-          throw new ArtifactError('ARTIFACT_TOO_LARGE', '单个成果文件最多 16 MiB，清单合计最多 64 MiB。')
-        }
+        checkArtifactBytes(stat.size, total)
       }
       return stat
     })

@@ -55,7 +55,7 @@ export type TaskInputs = {
   'request.report': Report
   'request.checkpoint': Progress & { report?: Report }
   'request.cancel': { reason: string; stopped?: true } // 仅排队期间可省略 stopped
-  'request.takeover': { checked: string; stopped: true; confirmedByUser?: boolean }
+  'request.takeover': { checked: string; stopped: true; confirmedByUser?: boolean; mergeId?: string }
   'request.finish': {
     artifact: string; result: string; stopped: true
     highRisk?: boolean; weakEvidence?: boolean; limits?: string[]; retro?: string
@@ -91,6 +91,9 @@ export type TaskDecision = Entry & {
   artifact: string | null; criterion: string | null
   consumed: string | null; invalidated: string | null; reason: string | null
 }
+export type PendingMerge = { mergeId: string; revision: number; base: string; tree: string; unchangedBytes: number; files: string[]
+  target: { ref: string; identity: string }; controller: string; environmentId: string; projectId: string
+  previewId: string; reviewId: string; commit: string }
 export type TaskEvidence = Entry & {
   kind: EvidenceInput['kind']; artifact: string; criterion: string; summary: string
   location: string | null; command: string | null; exitCode: number | null
@@ -121,6 +124,7 @@ type Snapshot = { artifact: null; artifactError: string } | {
 export type TaskStatus = Snapshot & {
   goal: string; risk: Risk; criteria: string[]; paths: string[]
   changedSinceDelivery: boolean | null
+  pendingMerge: PendingMerge | null
   pendingSwitch: { requestId: string; planId: string } | null
   progress: Progress | null; report: RecordedReport | null; outcome: Completion | { reason: string } | null
   waitingFor?: string; needsNewDecision: boolean; ahead?: number; blockedByOtherProject?: boolean
@@ -134,11 +138,11 @@ export type TaskStatus = Snapshot & {
 type Results = {
   'request.start': { artifact: string }
   'request.status': TaskStatus
-  'attempt.reserve': { attempt: TaskAttempt }
-  'attempt.record': { attempt: TaskAttempt }
+  'attempt.reserve': { attempt: TaskAttempt; validatedTree?: string }
+  'attempt.record': { attempt: TaskAttempt; validatedTree?: string }
   'decision.open': { decision: TaskDecision }
   'decision.answer': { decision: TaskDecision }
-  'evidence.add': { evidence: TaskEvidence }
+  'evidence.add': { evidence: TaskEvidence; validatedTree?: string }
   'request.report': { report: RecordedReport }
   'request.checkpoint': { progress: Progress }
   'request.cancel': { outcome: { reason: string } }

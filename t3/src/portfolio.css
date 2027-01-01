@@ -1,0 +1,37 @@
+.t3pf{
+  flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:10px;padding:16px
+}
+.t3pf-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.t3pf-line>*{min-width:0}
+.t3pf-line>:first-child{margin-inline-end:auto}
+.t3pf-projects{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:6px}
+.t3pf-projects .t3pf-line{background:var(--b-side);padding:8px 9px;border-radius:9px;gap:3px}
+.t3pf-projects .t3pf-line>div{flex:1 1 160px}
+.t3pf-projects small{display:block}
+.t3pf-projects strong,.t3pf-card b{font-weight:600;font-size:12px}
+.t3board .t3pf-projects button,.t3board .t3pf-card button{padding:5px 6px}
+.t3pf-priority{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.t3board .t3pf-priority button{
+  min-width:0;border:1px solid var(--b-line);justify-content:space-between;
+  flex-wrap:wrap;white-space:normal;padding:10px 12px;text-align:left
+}
+.t3pf-priority strong{font-size:18px;font-variant-numeric:tabular-nums;color:var(--b-ink)}
+.t3board .t3pf-priority button[aria-pressed=true]{border-color:var(--b-accent)}
+.t3pf-search input{flex:1 1 170px}
+.t3pf-section,.t3pf-card,.t3pf-proof{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.t3pf-section{padding-top:6px}
+.t3pf-card{padding:11px 12px;border:1px solid var(--b-line);border-radius:10px;background:var(--b-card)}
+.t3pf-card strong{font-weight:600}
+.t3pf-card b,.t3board .t3pf-card button{color:var(--b-accent)}
+.t3pf-card .t3pf-line:first-child>:first-child{margin-inline-end:0}
+.t3pf-card .t3pf-line:first-child strong{margin-inline-end:auto;font-size:12px}
+.t3pf-card p{font-size:12px;color:var(--b-sub);white-space:pre-wrap}
+.t3pf-proof{border-top:1px solid var(--b-line);padding-top:8px}
+@container board (width < 520px){
+  .t3pf{padding:11px;gap:8px}
+  .t3board .t3pf-priority button{flex-direction:column;align-items:center;text-align:center;padding:7px 2px}
+  .t3pf-card{padding:9px}
+  .t3pf-card .t3pf-line small{flex-basis:100%}
+  .t3pf-search small{flex-basis:100%}
+}
